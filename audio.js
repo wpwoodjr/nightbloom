@@ -55,12 +55,15 @@ const Sound = (() => {
     if (!AC) return;
     ctx = new AC();
     started = true;
+    // A touch's pointerdown doesn't count as a user gesture on Android, so the
+    // context can start suspended; ask now, and again on pointerup.
+    if (ctx.state === 'suspended') ctx.resume();
 
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -20; comp.ratio.value = 3; comp.attack.value = 0.05; comp.release.value = 0.6;
     master = ctx.createGain();
-    master.gain.value = 0;
-    master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 2.5); // slow fade in
+    // Full level at once so the first touch's tone is heard; only the pad fades in.
+    master.gain.value = muted ? 0 : VOLUME;
     master.connect(comp).connect(ctx.destination);
 
     // Long, dark reverb.
@@ -81,7 +84,8 @@ const Sound = (() => {
     const dOut = ctx.createGain(); dOut.gain.value = 0.25; dTone.connect(dOut).connect(master);
 
     // Pad bus with a slowly breathing lowpass.
-    padBus = ctx.createGain(); padBus.gain.value = 0.2;
+    padBus = ctx.createGain(); padBus.gain.value = 0;
+    padBus.gain.setTargetAtTime(0.2, ctx.currentTime, 2.5); // slow fade in
     const padLP = ctx.createBiquadFilter(); padLP.type = 'lowpass'; padLP.frequency.value = 650; padLP.Q.value = 0.8;
     const lfo = ctx.createOscillator(); lfo.frequency.value = 0.045;
     const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 320;
