@@ -43,6 +43,40 @@
       return v / .9375;
     }`;
 
+  // The flow field spans only a few noise cells across the screen, so its
+  // average over the screen isn't zero: it used to push all the paint one way
+  // (right, for the first minute after every launch). The CPU computes that
+  // average each frame (flowMeanAt) and the shader subtracts it, leaving only
+  // local swirls. That needs the same noise values on both sides, so this
+  // noise uses an integer hash: the float hash above is chaotic, and GPU vs JS
+  // rounding would give completely different values.
+  const FLOW_NOISE = `
+    float ihash(vec2 p){
+      uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
+      return float((q.x ^ q.y) * 1597334673u) * (1./4294967295.);
+    }
+    float fnoise(vec2 p){
+      vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.-2.*f);
+      return mix(mix(ihash(i), ihash(i+vec2(1,0)), u.x), mix(ihash(i+vec2(0,1)), ihash(i+vec2(1,1)), u.x), u.y);
+    }`;
+  const ihash = (x, y) => (Math.imul((Math.imul(x, 1597334673) ^ Math.imul(y, 3812015801 | 0)) >>> 0, 1597334673) >>> 0) / 4294967295;
+  const fnoise = (x, y) => {
+    const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = ihash(ix, iy), b = ihash(ix + 1, iy), c = ihash(ix, iy + 1), d = ihash(ix + 1, iy + 1);
+    return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy;
+  };
+  // Mirror of the shader's flow, averaged over an 8x8 grid of the screen.
+  function flowMeanAt(t, aspX, cx, cy) {
+    let sx = 0, sy = 0;
+    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) {
+      const qx = ((i + 0.5) / 8 - cx) * aspX * 2.2, qy = ((j + 0.5) / 8 - cy) * 2.2;
+      sx += fnoise(qx, qy + t * .06) - .5 + .5 * (fnoise(qx * 3.3 + 3, qy * 3.3 + t * .1) - .5);
+      sy += fnoise(qx + 7.3 - t * .06, qy + 2.1 - t * .06) - .5 + .5 * (fnoise(qx * 3.3 + 1.7 - t * .1, qy * 3.3 + 9 - t * .1) - .5);
+    }
+    return [sx / 64, sy / 64];
+  }
+
   const VS = `#version 300 es
     in vec2 pos; out vec2 uv;
     void main(){ uv = pos*.5+.5; gl_Position = vec4(pos, 0., 1.); }`;
@@ -53,7 +87,9 @@
     uniform sampler2D prev;
     uniform vec2 res, center;
     uniform float dt, time, shrink, rot, decay, flowAmt, floorSub;
+    uniform vec2 flowMean;
     ${NOISE}
+    ${FLOW_NOISE}
     vec4 sampleCR(sampler2D tex, vec2 uv, vec2 size){
       vec2 sp = uv*size, t1 = floor(sp - .5) + .5, f = sp - t1;
       vec2 w0 = f*(-.5 + f*(1. - .5*f)), w1 = 1. + f*f*(-2.5 + 1.5*f);
@@ -70,9 +106,9 @@
       float a = rot*dt;
       p = mat2(cos(a), sin(a), -sin(a), cos(a)) * p * exp(shrink*dt);
       vec2 q = p*2.2;
-      vec2 flow = vec2(vnoise(q + vec2(0., time*.06)), vnoise(q + vec2(7.3, 2.1) - time*.06)) - .5;
-      flow += .5*(vec2(vnoise(q*3.3 + vec2(3., time*.1)), vnoise(q*3.3 + vec2(1.7, 9.) - time*.1)) - .5);
-      p += flow * flowAmt * dt;
+      vec2 flow = vec2(fnoise(q + vec2(0., time*.06)), fnoise(q + vec2(7.3, 2.1) - time*.06)) - .5;
+      flow += .5*(vec2(fnoise(q*3.3 + vec2(3., time*.1)), fnoise(q*3.3 + vec2(1.7, 9.) - time*.1)) - .5);
+      p += (flow - flowMean) * flowAmt * dt;
       vec2 s = p/asp + center;
       // Bicubic resample: bilinear would soften the painting a little more
       // every frame; Catmull-Rom keeps pigment edges crisp and never amplifies.
@@ -443,6 +479,8 @@
     gl.uniform1i(u.prev, 0);
     gl.uniform2f(u.res, dst.w, dst.h);
     gl.uniform2f(u.center, cx, cy);
+    const [mx, my] = flowMeanAt(time, dst.w / dst.h, cx, cy);
+    gl.uniform2f(u.flowMean, mx, my);
     gl.uniform1f(u.dt, dt);
     gl.uniform1f(u.time, time);
     gl.uniform1f(u.shrink, SHRINK);
