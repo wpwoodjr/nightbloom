@@ -7,11 +7,18 @@ const Sound = (() => {
   let ctx = null, master, padBus, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
   let started = false, muted = false;
   const VOLUME = 0.55;
-  // Once the painting has faded to black, ambient chimes thin out until the
-  // next touch: they start thinning IDLE_FROM seconds after the last finger
-  // lifts and reach IDLE_RARITY times rarer by IDLE_TO.
-  const IDLE_FROM = 12, IDLE_TO = 30, IDLE_RARITY = 5;
-  let lastActive = 0;
+  // Once the painting has faded to black, the music gives way to rustling
+  // leaves until the next touch. Starting IDLE_FROM seconds after the last
+  // finger lifts and complete by IDLE_TO: chimes get IDLE_RARITY times rarer,
+  // the pad drops to IDLE_PAD of its level, and leaves rise to LEAVES_LEVEL.
+  const IDLE_FROM = 12, IDLE_TO = 30, IDLE_RARITY = 5, IDLE_PAD = 0.2;
+  const PAD_LEVEL = 0.2, LEAVES_LEVEL = 1.5;
+  let lastActive = 0, idleWas = 0, leaves = null, noiseBuf = null;
+  // 0 while painting or recently, easing to 1 once idle.
+  const idleAmount = () => {
+    const x = Math.min(1, Math.max(0, (ctx.currentTime - lastActive - IDLE_FROM) / (IDLE_TO - IDLE_FROM)));
+    return x * x * (3 - 2 * x);
+  };
 
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -99,7 +106,7 @@ const Sound = (() => {
     chimeBus.connect(master); chimeBus.connect(reverbIn); chimeBus.connect(delayIn);
 
     // Brush "breath": band-passed noise whose level follows painting speed.
-    const nbuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const nbuf = noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const nd = nbuf.getChannelData(0);
     for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
     const noise = ctx.createBufferSource(); noise.buffer = nbuf; noise.loop = true;
@@ -125,10 +132,78 @@ const Sound = (() => {
     if (ctx.state === 'suspended') ctx.resume();
     if (started) return;
     started = true;
-    padBus.gain.setTargetAtTime(0.2, ctx.currentTime, 2.5); // slow fade in
+    padBus.gain.setTargetAtTime(PAD_LEVEL, ctx.currentTime, 2.5); // slow fade in
     lastActive = ctx.currentTime;
     chordLoop();
     setTimeout(ambientChime, 4000);
+    setInterval(idleTick, 250);
+  }
+
+  // Rustling leaves: a loop of tiny crackles (dry leaves brushing), denser and
+  // louder in gusts, over a soft breathy wind. Built the first time it's needed
+  // (the user is idle then, so the brief work goes unnoticed).
+  function rustleBuffer(seconds) {
+    const sr = ctx.sampleRate, len = Math.floor(sr * seconds);
+    const buf = ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      // Activity rises and falls a few times per loop (whole cycles, so it loops cleanly).
+      const ph = [0, 1, 2].map(() => Math.random() * 6.283);
+      const activity = (u) => 0.5 + 0.25 * Math.sin(6.283 * u + ph[0]) + 0.15 * Math.sin(6.283 * 3 * u + ph[1]) + 0.1 * Math.sin(6.283 * 7 * u + ph[2]);
+      for (let t = 0; ;) {
+        const act = activity(t / seconds);
+        t += -Math.log(1 - Math.random()) / (12 + 260 * act * act); // grains per second
+        if (t >= seconds) break;
+        const start = Math.floor(t * sr);
+        const dur = Math.floor(sr * (0.0015 + 0.02 * Math.random() ** 2));
+        const amp = (0.1 + 0.9 * Math.random() ** 3) * (0.3 + 0.7 * act);
+        for (let k = 0; k < dur; k++) d[(start + k) % len] += (Math.random() * 2 - 1) * amp * Math.exp(-5 * k / dur);
+      }
+      for (let i = 0, prev = 0; i < len; i++) { const x = d[i]; d[i] = x - 0.7 * prev; prev = x; } // crisp
+    }
+    return buf;
+  }
+
+  function makeLeaves() {
+    const level = ctx.createGain(); level.gain.value = 0;   // follows idleness
+    const gust = ctx.createGain(); gust.gain.value = 0.6;   // wanders: gusts and lulls
+    gust.connect(level);
+    level.connect(master);
+    const send = ctx.createGain(); send.gain.value = 0.25; level.connect(send).connect(reverbIn);
+
+    const crackle = ctx.createBufferSource(); crackle.buffer = rustleBuffer(9); crackle.loop = true;
+    const cHP = ctx.createBiquadFilter(); cHP.type = 'highpass'; cHP.frequency.value = 1400;
+    const cLP = ctx.createBiquadFilter(); cLP.type = 'lowpass'; cLP.frequency.value = 7000;
+    const cGain = ctx.createGain(); cGain.gain.value = 0.35;
+    crackle.connect(cHP).connect(cLP).connect(cGain).connect(gust);
+
+    const wind = ctx.createBufferSource(); wind.buffer = noiseBuf; wind.loop = true; wind.playbackRate.value = 0.93;
+    const wBP = ctx.createBiquadFilter(); wBP.type = 'bandpass'; wBP.frequency.value = 1100; wBP.Q.value = 0.5;
+    const wGain = ctx.createGain(); wGain.gain.value = 0.05;
+    wind.connect(wBP).connect(wGain).connect(gust);
+
+    const t = ctx.currentTime;
+    crackle.start(t); wind.start(t);
+    return { level, gust, wBP, nextGust: 0 };
+  }
+
+  function idleTick() {
+    if (ctx.state !== 'running') return;
+    const now = ctx.currentTime, s = idleAmount();
+    if (s > 0 && !leaves) leaves = makeLeaves();
+    if (Math.abs(s - idleWas) > 0.002) {
+      // Drift into the leaves slowly; come back quickly when a finger lands.
+      const tc = s > idleWas ? 3 : 0.5;
+      padBus.gain.setTargetAtTime(PAD_LEVEL * (1 - (1 - IDLE_PAD) * s), now, tc);
+      if (leaves) leaves.level.gain.setTargetAtTime(LEAVES_LEVEL * s, now, s > idleWas ? 3 : 0.4);
+      idleWas = s;
+    }
+    if (leaves && s > 0 && now > leaves.nextGust) {
+      const g = 0.25 + 0.75 * Math.random() ** 1.5;
+      leaves.gust.gain.setTargetAtTime(g, now, 0.7 + Math.random() * 1.5);
+      leaves.wBP.frequency.setTargetAtTime(800 + g * 900, now, 1.5);
+      leaves.nextGust = now + 1.2 + Math.random() * 4;
+    }
   }
 
   function playChord(notes, hold) {
@@ -181,8 +256,7 @@ const Sound = (() => {
   function ambientChime() {
     // Chimes still tick every 2.5-8.5 s but mostly stay silent when idle, so
     // they come back within a few seconds of the next touch.
-    const s = Math.min(1, Math.max(0, (ctx.currentTime - lastActive - IDLE_FROM) / (IDLE_TO - IDLE_FROM)));
-    const chance = 1 / (1 + (IDLE_RARITY - 1) * s * s * (3 - 2 * s));
+    const chance = 1 / (1 + (IDLE_RARITY - 1) * idleAmount());
     if (!muted && Math.random() < chance) {
       const chord = CHORDS[(chordIdx + CHORDS.length - 1) % CHORDS.length];
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));
