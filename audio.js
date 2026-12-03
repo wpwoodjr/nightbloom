@@ -49,15 +49,17 @@ const Sound = (() => {
     return ctx.createGain();
   }
 
-  function start() {
-    if (started) { if (ctx.state === 'suspended') ctx.resume(); return; }
+  // Build the whole graph at launch, paused: browsers allow creating an audio
+  // context before any gesture (it just can't play yet). The slow parts, like
+  // the reverb's 6 s impulse, are then ready, so the first touch only has to
+  // resume it and its tone already has the full reverb.
+  function build() {
+    if (ctx) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     ctx = new AC();
-    started = true;
-    // A touch's pointerdown doesn't count as a user gesture on Android, so the
-    // context can start suspended; ask now, and again on pointerup.
-    if (ctx.state === 'suspended') ctx.resume();
+    // Some browsers let it run without a gesture; keep it quiet until a touch.
+    if (ctx.state === 'running') ctx.suspend();
 
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -20; comp.ratio.value = 3; comp.attack.value = 0.05; comp.release.value = 0.6;
@@ -67,10 +69,8 @@ const Sound = (() => {
     master.connect(comp).connect(ctx.destination);
 
     // Long, dark reverb.
-    // Its 6 s impulse is slow to build, so do that just after the first touch's
-    // tone has started rather than before it (the tone is heard dry at first).
     const reverb = ctx.createConvolver();
-    setTimeout(() => { reverb.buffer = impulse(6, 3); }, 250);
+    reverb.buffer = impulse(6, 3);
     const rvTone = ctx.createBiquadFilter(); rvTone.type = 'lowpass'; rvTone.frequency.value = 4000;
     const rvOut = ctx.createGain(); rvOut.gain.value = 0.8;
     reverbIn = ctx.createGain();
@@ -86,8 +86,7 @@ const Sound = (() => {
     const dOut = ctx.createGain(); dOut.gain.value = 0.25; dTone.connect(dOut).connect(master);
 
     // Pad bus with a slowly breathing lowpass.
-    padBus = ctx.createGain(); padBus.gain.value = 0;
-    padBus.gain.setTargetAtTime(0.2, ctx.currentTime, 2.5); // slow fade in
+    padBus = ctx.createGain(); padBus.gain.value = 0; // fades in on start()
     const padLP = ctx.createBiquadFilter(); padLP.type = 'lowpass'; padLP.frequency.value = 650; padLP.Q.value = 0.8;
     const lfo = ctx.createOscillator(); lfo.frequency.value = 0.045;
     const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 320;
@@ -110,13 +109,26 @@ const Sound = (() => {
     noiseGain.connect(master); noiseGain.connect(reverbIn);
     noise.start();
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) ctx.suspend(); else if (started) ctx.resume();
+    });
+  }
+  // Just after the page has painted, so it doesn't hold up the first frame.
+  window.addEventListener('load', () => setTimeout(build, 100));
+
+  // On a touch: resume the context. A touch's pointerdown doesn't count as a
+  // user gesture on Android, so this can fail then; main.js calls it again on
+  // pointerup, and anything scheduled in between plays as soon as it resumes.
+  function start() {
+    build();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    if (started) return;
+    started = true;
+    padBus.gain.setTargetAtTime(0.2, ctx.currentTime, 2.5); // slow fade in
     lastActive = ctx.currentTime;
     chordLoop();
     setTimeout(ambientChime, 4000);
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) ctx.suspend(); else ctx.resume();
-    });
   }
 
   function playChord(notes, hold) {
@@ -224,7 +236,7 @@ const Sound = (() => {
 
   function toggleMute() {
     muted = !muted;
-    if (started) master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 0.4);
+    if (ctx) master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 0.4);
     return muted;
   }
 

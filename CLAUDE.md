@@ -60,7 +60,8 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 - **Idle**: once the painting has faded (`IDLE_FROM` 12 s after the last finger lifts), ambient chimes thin out, reaching 5× rarer (`IDLE_RARITY`) by `IDLE_TO` (30 s). The chime timer keeps ticking and skips most chimes, so chimes return within a few seconds of the next touch.
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
 - **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
-- `VOLUME` is the master level, set at once on start so the first touch's tone is audible; only the pad bus fades in. (A master fade-in made the first touch silent.) `M` mutes.
+- `VOLUME` is the master level, set at once so the first touch's tone is audible; only the pad bus fades in. (A master fade-in made the first touch silent.) `M` mutes.
+- **Startup**: `build()` creates the whole graph, including the reverb impulse, about 100 ms after page load, paused (`suspended`). `start()` (first touch) only resumes it and starts the chords, so the first tone is quick and has its full reverb. Android doesn't count a touch's `pointerdown` as a gesture, so the resume may only succeed on `pointerup`; main.js calls `Sound.start()` on both.
 
 ## Testing without a phone
 
