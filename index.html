@@ -60,8 +60,8 @@
     -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
     transition: color .3s, background .3s, transform .15s, opacity .4s; touch-action: manipulation;
   }
-  /* Dimmed after a quiet minute (see ICON_DIM_AFTER in main.js): slowly out, quickly back. */
-  body.idle #mute, body.idle #fs { opacity: .35; transition: color .3s, background .3s, transform .15s, opacity 3s; }
+  /* Dimmed for good a minute after launch (ICON_DIM_AFTER in main.js), fading over 3 s. */
+  body.dim #mute, body.dim #fs { opacity: .35; transition: color .3s, background .3s, transform .15s, opacity 3s; }
   #fs { right: max(14px, env(safe-area-inset-right)); }
   #mute { right: calc(max(14px, env(safe-area-inset-right)) + 64px); }
   #mute svg, #fs svg { width: 26px; height: 26px; }

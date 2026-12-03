@@ -25,7 +25,7 @@
   // With no finger down for this long, the painting has faded to black (by
   // about 50 s), so stop rendering until the next touch to save battery.
   const SLEEP_AFTER = 60;
-  // The buttons dim this long after the last touch, mouse move or key press.
+  // The buttons dim this long after launch, and stay dim.
   const ICON_DIM_AFTER = 60000;
   // Brush size = BRUSH * speed factor * finger contact factor * bloom.
   const BRUSH = 0.034;       // base radius, as a fraction of the screen's short side
@@ -488,19 +488,8 @@
     setTimeout(resize, 400); // some phones animate in and report the final size late
   });
 
-  // Dim the buttons after a quiet minute; any touch, mouse move or key brings
-  // them back. (Reset at most once a second: pointermove fires constantly.)
-  let dimTimer = 0, lastActivity = -1e9;
-  const activity = () => {
-    const now = performance.now();
-    if (now - lastActivity < 1000) return;
-    lastActivity = now;
-    document.body.classList.remove('idle');
-    clearTimeout(dimTimer);
-    dimTimer = setTimeout(() => document.body.classList.add('idle'), ICON_DIM_AFTER);
-  };
-  for (const type of ['pointerdown', 'pointermove', 'keydown']) window.addEventListener(type, activity, { passive: true });
-  activity();
+  // Dim the buttons once they've been seen for a minute.
+  setTimeout(() => document.body.classList.add('dim'), ICON_DIM_AFTER);
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') muteBtn.click();
