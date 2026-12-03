@@ -234,7 +234,12 @@ const Sound = (() => {
     });
   }
 
+  // While the context is suspended (screen off, app hidden) its clock stands
+  // still, but these timers keep firing in the background. Notes scheduled
+  // then would all start together on resume: dozens of voices at once, which
+  // crackled on a Googlebook. So skip them, and check again shortly.
   function chordLoop() {
+    if (ctx.state !== 'running') { setTimeout(chordLoop, 1000); return; }
     const hold = 14 + Math.random() * 6;
     playChord(CHORDS[chordIdx], hold);
     chordIdx = (chordIdx + 1 + (Math.random() < 0.3 ? 1 : 0)) % CHORDS.length;
@@ -263,7 +268,7 @@ const Sound = (() => {
     // Chimes still tick every 2.5-8.5 s but mostly stay silent when idle, so
     // they come back within a few seconds of the next touch.
     const chance = 1 / (1 + (IDLE_RARITY - 1) * idleAmount(CHIMES_FROM, CHIMES_TO));
-    if (!muted && Math.random() < chance) {
+    if (!muted && ctx.state === 'running' && Math.random() < chance) {
       const chord = CHORDS[(chordIdx + CHORDS.length - 1) % CHORDS.length];
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));
       const quiet = 1 - (1 - IDLE_CHIME) * idleAmount(LEAVES_FROM, LEAVES_TO);
