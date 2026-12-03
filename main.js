@@ -361,9 +361,13 @@
   // display-mode can't be trusted on its own: Chrome reports "fullscreen" while
   // *we* are fullscreen via the button, and an installed app on ChromeOS reports
   // it even in a normal window. So only hide the button when no element is
-  // fullscreen AND the app's window really covers the whole screen.
+  // fullscreen AND the app's window really covers the screen. "Covers" is
+  // measured against the available area (screen minus system bars), not the
+  // full screen: a fullscreen phone app can come up a little short of the full
+  // screen size (camera cutout, nav bar), while a desktop/ChromeOS app window,
+  // even maximized, is smaller than the available area by its title bar.
   const appFS = window.matchMedia('(display-mode: fullscreen)');
-  const coversScreen = () => innerWidth >= screen.width - 4 && innerHeight >= screen.height - 4;
+  const coversScreen = () => innerWidth >= screen.availWidth - 2 && innerHeight >= screen.availHeight - 2;
   const updateFSButton = () => {
     const hide = !canFS || (!fsElement() && appFS.matches && coversScreen());
     fsBtn.style.display = hide ? 'none' : '';
