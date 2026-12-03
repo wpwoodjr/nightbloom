@@ -7,16 +7,20 @@ const Sound = (() => {
   let ctx = null, master, padBus, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
   let started = false, muted = false;
   const VOLUME = 0.55;
-  // Once the painting has faded to black, the music gives way to rustling
-  // leaves until the next touch. Starting IDLE_FROM seconds after the last
-  // finger lifts and complete by IDLE_TO: chimes get IDLE_RARITY times rarer,
-  // the pad drops to IDLE_PAD of its level, and leaves rise to LEAVES_LEVEL.
-  const IDLE_FROM = 12, IDLE_TO = 30, IDLE_RARITY = 5, IDLE_PAD = 0.2;
+  // When nobody is painting, the music gives way to rustling leaves until the
+  // next touch (times are seconds after the last finger lifts):
+  //  - as the painting fades to black (CHIMES_FROM..CHIMES_TO), ambient chimes
+  //    get IDLE_RARITY times rarer
+  //  - later (LEAVES_FROM..LEAVES_TO), the pad drops to IDLE_PAD of its level
+  //    and leaves rise to LEAVES_LEVEL
+  const CHIMES_FROM = 12, CHIMES_TO = 30, IDLE_RARITY = 5;
+  const LEAVES_FROM = 18, LEAVES_TO = 45, IDLE_PAD = 0.2;
   const PAD_LEVEL = 0.2, LEAVES_LEVEL = 1.5;
+  const LEAVES_FADE_OUT = 2; // time constant (s): mostly gone ~4 s after a touch, silent by ~8
   let lastActive = 0, idleWas = 0, leaves = null, noiseBuf = null;
-  // 0 while painting or recently, easing to 1 once idle.
-  const idleAmount = () => {
-    const x = Math.min(1, Math.max(0, (ctx.currentTime - lastActive - IDLE_FROM) / (IDLE_TO - IDLE_FROM)));
+  // 0 while painting or recently, easing to 1 between `from` and `to` seconds idle.
+  const idleAmount = (from, to) => {
+    const x = Math.min(1, Math.max(0, (ctx.currentTime - lastActive - from) / (to - from)));
     return x * x * (3 - 2 * x);
   };
 
@@ -189,13 +193,14 @@ const Sound = (() => {
 
   function idleTick() {
     if (ctx.state !== 'running') return;
-    const now = ctx.currentTime, s = idleAmount();
+    const now = ctx.currentTime, s = idleAmount(LEAVES_FROM, LEAVES_TO);
     if (s > 0 && !leaves) leaves = makeLeaves();
     if (Math.abs(s - idleWas) > 0.002) {
-      // Drift into the leaves slowly; come back quickly when a finger lands.
-      const tc = s > idleWas ? 3 : 0.5;
-      padBus.gain.setTargetAtTime(PAD_LEVEL * (1 - (1 - IDLE_PAD) * s), now, tc);
-      if (leaves) leaves.level.gain.setTargetAtTime(LEAVES_LEVEL * s, now, s > idleWas ? 3 : 0.4);
+      // Drift into the leaves slowly. When a finger lands, the music swells back
+      // fairly soon while the leaves fade out gently over several seconds.
+      const into = s > idleWas;
+      padBus.gain.setTargetAtTime(PAD_LEVEL * (1 - (1 - IDLE_PAD) * s), now, into ? 3 : 1.2);
+      if (leaves) leaves.level.gain.setTargetAtTime(LEAVES_LEVEL * s, now, into ? 3 : LEAVES_FADE_OUT);
       idleWas = s;
     }
     if (leaves && s > 0 && now > leaves.nextGust) {
@@ -256,7 +261,7 @@ const Sound = (() => {
   function ambientChime() {
     // Chimes still tick every 2.5-8.5 s but mostly stay silent when idle, so
     // they come back within a few seconds of the next touch.
-    const chance = 1 / (1 + (IDLE_RARITY - 1) * idleAmount());
+    const chance = 1 / (1 + (IDLE_RARITY - 1) * idleAmount(CHIMES_FROM, CHIMES_TO));
     if (!muted && Math.random() < chance) {
       const chord = CHORDS[(chordIdx + CHORDS.length - 1) % CHORDS.length];
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));

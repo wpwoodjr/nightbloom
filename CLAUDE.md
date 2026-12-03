@@ -57,11 +57,11 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 ## Audio (audio.js)
 
 - D major pentatonic over slowly changing chords (D, Bm, G, A, Em), each held 14–20 s with long crossfades. Sparse ambient chimes play every 2.5–8.5 s.
-- **Idle**: once the painting has faded (`IDLE_FROM` 12 s after the last finger lifts), the music gives way to rustling leaves, complete by `IDLE_TO` (30 s):
-  - ambient chimes get 5× rarer (`IDLE_RARITY`); the chime timer keeps ticking and skips most chimes, so they return within a few seconds of the next touch
-  - the pad drops to `IDLE_PAD` (20%) of its level
-  - leaves rise to `LEAVES_LEVEL`
-  - the leaves are a 9 s stereo loop of tiny noise crackles (denser in gusts), plus band-passed wind, under a wandering "gust" gain. The loop is built the first time it's needed. `idleTick()` runs every 250 ms. It drifts into the leaves slowly (time constant 3 s) and returns quickly (0.4–0.5 s) on a touch.
+- **Idle**: when nobody is painting, the music gives way to rustling leaves (times in seconds after the last finger lifts):
+  - as the painting fades (`CHIMES_FROM`–`CHIMES_TO`, 12–30 s), ambient chimes get 5× rarer (`IDLE_RARITY`). The chime timer keeps ticking and skips most chimes, so they return within a few seconds of the next touch.
+  - later (`LEAVES_FROM`–`LEAVES_TO`, 18–45 s), the pad drops to `IDLE_PAD` (20%) and the leaves rise to `LEAVES_LEVEL`.
+  - the leaves are a 9 s stereo loop of tiny noise crackles (denser in gusts), plus band-passed wind, under a wandering "gust" gain. The loop is built the first time it's needed. `idleTick()` runs every 250 ms and drifts into the leaves slowly (time constant 3 s).
+  - on a touch, the pad returns with a 1.2 s time constant and the leaves fade out gently (`LEAVES_FADE_OUT`, 2 s: mostly gone in about 4 s). A faster fade sounded like the leaves suddenly stopping.
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
 - **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
 - `VOLUME` is the master level, set at once so the first touch's tone is audible; only the pad bus fades in. (A master fade-in made the first touch silent.) `M` mutes.
