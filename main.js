@@ -24,7 +24,7 @@
   const MAX_SIM_PIXELS = 1.6e6;
   // Brush size = BRUSH * speed factor * finger contact factor * bloom.
   const BRUSH = 0.034;       // base radius, as a fraction of the screen's short side
-  const TAP_SIZE = 0.45;     // a new touch starts at this fraction of the resting size...
+  const TAP_SIZE = 0.3;      // a new touch starts at this fraction of the resting size...
   const SETTLE_TIME = 0.3;   // ...and swells to full resting size over this many seconds held still
   const BLOOM_DELAY = 0.35;  // seconds of holding still before paint starts to spread
   const BLOOM_TIME = 3.2;    // seconds to reach full bloom
