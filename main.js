@@ -351,13 +351,23 @@
     Sound.start();
     muteBtn.classList.toggle('muted', Sound.toggleMute());
   });
-  // Fullscreen toggle (upper left). Hidden where the API doesn't exist (iPhone Safari).
+  // Fullscreen toggle (upper right). Hidden where the API doesn't exist (iPhone
+  // Safari) and in the installed app when it already runs fullscreen on its own.
   const fsBtn = document.getElementById('fs');
   const fsPath = fsBtn.querySelector('path');
   const root = document.documentElement;
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const canFS = !!(root.requestFullscreen || root.webkitRequestFullscreen);
-  if (!canFS) { fsBtn.style.display = 'none'; muteBtn.style.right = 'max(14px, env(safe-area-inset-right))'; }
+  // Note: Chrome also reports display-mode: fullscreen while *we* are in
+  // fullscreen via the button, so only hide when no element is fullscreen.
+  const appFS = window.matchMedia('(display-mode: fullscreen)');
+  const updateFSButton = () => {
+    const hide = !canFS || (appFS.matches && !fsElement());
+    fsBtn.style.display = hide ? 'none' : '';
+    muteBtn.style.right = hide ? 'max(14px, env(safe-area-inset-right))' : '';
+  };
+  updateFSButton();
+  if (appFS.addEventListener) appFS.addEventListener('change', updateFSButton);
   fsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     Sound.start();
@@ -371,6 +381,7 @@
     fsPath.setAttribute('d', fsElement()
       ? 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5'   // arrows in: exit
       : 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'); // corners out: enter
+    updateFSButton();
     setTimeout(resize, 50);
   };
   document.addEventListener('fullscreenchange', onFSChange);

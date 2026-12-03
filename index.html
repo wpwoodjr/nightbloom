@@ -65,11 +65,6 @@
   #mute svg, #fs svg { width: 26px; height: 26px; }
   #mute:hover, #fs:hover { color: #fff; background: rgba(255,255,255,.14); }
   #mute:active, #fs:active { transform: scale(.92); background: rgba(255,255,255,.22); }
-  /* Installed app already runs fullscreen: no need for the fullscreen button. */
-  @media (display-mode: fullscreen) {
-    #fs { display: none; }
-    #mute { right: max(14px, env(safe-area-inset-right)); }
-  }
   #mute .off { display: none; }
   #mute.muted .on { display: none; }
   #mute.muted .off { display: inline; }
