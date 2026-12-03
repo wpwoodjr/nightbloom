@@ -72,6 +72,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
 - **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
 - `VOLUME` is the master level, set at once so the first touch's tone is audible; only the pad bus fades in. (A master fade-in made the first touch silent.) `M` mutes.
+- **Muted** (`toggleMute`): the master fades to 0, then the context is suspended after 2 s to save battery. Touch tones and `update()` skip their notes while muted or asleep, so nothing piles up for unmute. The visibility handler and `start()` don't resume a muted context; unmuting resumes it (the button is a gesture).
 - **Startup**: `build()` creates the whole graph, including the reverb impulse, about 100 ms after page load, paused (`suspended`). `start()` (first touch) only resumes it and starts the chords, so the first tone is quick and has its full reverb. Android doesn't count a touch's `pointerdown` as a gesture, so the resume may only succeed on `pointerup`; main.js calls `Sound.start()` on both.
 
 ## Testing without a phone

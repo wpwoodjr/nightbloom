@@ -122,7 +122,7 @@ const Sound = (() => {
     noise.start();
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) ctx.suspend(); else if (started) ctx.resume();
+      if (document.hidden) ctx.suspend(); else if (started && !muted) ctx.resume();
     });
   }
   // Just after the page has painted, so it doesn't hold up the first frame.
@@ -141,7 +141,7 @@ const Sound = (() => {
     }
     build();
     if (!ctx) return;
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state === 'suspended' && !muted) ctx.resume();
     if (started) return;
     started = true;
     padBus.gain.setTargetAtTime(PAD_LEVEL, ctx.currentTime, 2.5); // slow fade in
@@ -287,7 +287,9 @@ const Sound = (() => {
   // Soft tone when a finger lands. Darker colors -> lower notes, hue picks the
   // scale degree, saturation adds a bit of glassiness to the attack.
   function touch(x, rgb, hue, sat) {
-    if (!started) return;
+    // (Not while muted: the context sleeps then, and tones would queue up and
+    // all play together on unmute.)
+    if (!started || muted) return;
     const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]; // ~0.1..1
     const octaves = Math.floor(TOUCH_SCALE.length / 5);
     const oct = Math.min(octaves - 1, Math.floor(Math.max(0, (lum - 0.08) / 0.92) * octaves));
@@ -309,7 +311,7 @@ const Sound = (() => {
 
   // Called every frame with the pointer list.
   function update(pointers) {
-    if (!started) return;
+    if (!started || ctx.state !== 'running') return; // (asleep: muted or hidden)
     const now = ctx.currentTime;
     let energy = 0, ySum = 0, n = 0;
     for (const p of pointers) {
@@ -327,9 +329,18 @@ const Sound = (() => {
     if (n) noiseFilter.frequency.setTargetAtTime(350 + (ySum / n) * 2200, now, 0.2);
   }
 
+  // Muted, the context also sleeps once the fade is done: a running context
+  // keeps the audio hardware busy (and the battery draining) even when silent.
+  // The schedulers and touch tones skip their notes while it sleeps.
+  let sleepTimer = 0;
   function toggleMute() {
     muted = !muted;
-    if (ctx) master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 0.4);
+    clearTimeout(sleepTimer);
+    if (ctx) {
+      master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 0.4);
+      if (muted) sleepTimer = setTimeout(() => { if (muted) ctx.suspend(); }, 2000);
+      else if (started && !document.hidden) { ctx.resume(); lastActive = ctx.currentTime; } // (the button is a gesture)
+    }
     return muted;
   }
 
