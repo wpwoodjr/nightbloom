@@ -1,59 +1,100 @@
-// Service worker: lets Nightbloom install as an app and run offline.
-// Always loads the latest files: every request goes to the server and
-// bypasses the browser's HTTP cache (cache: 'no-cache' revalidates, so an
-// unchanged file is just a quick 304). The saved copy is used only when the
-// server can't be reached or takes longer than TIMEOUT_MS. Bump VERSION to
-// drop old caches.
-const VERSION = 'nightbloom-v1';
-const TIMEOUT_MS = 2500; // wait this long for the server before using the saved copy
-const ASSETS = [
+// Service worker: lets Nightbloom install as an app and run offline, always
+// with the latest files on a good connection, and opening within about
+// NETWORK_TIMEOUT on a poor one. (Based on the `pwa` skill's template.)
+
+// Bump CACHE_VERSION when APP_SHELL changes (files added, renamed or removed).
+// Changed files don't need it: they're fetched from the network first.
+const CACHE_VERSION = 'nightbloom-v2';
+// How long a request waits for the network before using the cached copy. The
+// download carries on, so the next launch gets it.
+const NETWORK_TIMEOUT = 2500;
+// After a request times out, everything but pages comes straight from the cache
+// for this long: the connection is poor, and each round of files (the page, then
+// its scripts, then what they load) would otherwise wait in turn.
+const SLOW_MODE = 30000;
+// The page to open for any navigation that has no cached copy of its own
+const FALLBACK_PAGE = './index.html';
+
+// Everything the app needs to start offline, relative to this file
+const APP_SHELL = [
   './', './index.html', './main.js', './audio.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
 ];
 
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+// Until when to skip the network wait (see SLOW_MODE). (The browser may stop an
+// idle worker, which resets this: it just starts trying the network again.)
+let slowUntil = 0;
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_VERSION);
+    // 'reload': fresh from the server, not a copy the HTTP cache may hold for
+    // up to 10 minutes after a deploy. (Any file missing fails the install.)
+    await cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: 'reload' })));
+    await self.skipWaiting(); // (take over from an older version without waiting for tabs to close)
+  })());
 });
 
-self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key !== CACHE_VERSION).map((key) => caches.delete(key)));
+    await self.clients.claim(); // (control pages already open)
+  })());
 });
 
-// Once the server has proven slow or unreachable, the other files of the same
-// launch use their saved copies right away instead of each waiting again.
-let serverSlowUntil = 0;
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  // Only this site's GETs; anything else goes to the browser as usual
+  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  event.respondWith(respond(event).then(checkEachTime));
+});
 
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+// Every response goes to the page marked 'no-cache'. Otherwise the browser keeps
+// GitHub Pages' max-age (10 minutes) and, within a tab, reuses its in-memory copy
+// of a script without asking this worker: after a deploy, a reload would run the
+// new page with the old scripts. (Not redirects: they can't be rebuilt.)
+function checkEachTime(response) {
+  if (response.type === 'opaqueredirect' || response.status !== 200) return response;
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', 'no-cache');
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
 
-  const network = fetch(req, { cache: 'no-cache' }).then((res) => {
-    if (res.ok) { const copy = res.clone(); return caches.open(VERSION).then((c) => c.put(req, copy)).then(() => res); }
-    return res;
+async function respond(event) {
+  const { request } = event;
+  const page = request.mode === 'navigate';
+  // Pages are saved without their query string: one copy each, always the latest.
+  const key = page ? request.url.split('?')[0] : request;
+  const cache = await caches.open(CACHE_VERSION);
+  // Always ask the network, and save what comes back for next time, even after
+  // the cached copy has been used. 'no-cache' makes the browser check with the
+  // server instead of reusing its HTTP copy (an unchanged file is a quick 304).
+  // Only whole, successful responses are saved.
+  const network = fetch(request, { cache: 'no-cache' }).then((response) => {
+    if (response.status === 200) event.waitUntil(cache.put(key, response.clone()));
+    return response;
   });
-  // Let a slow download finish and refresh the saved copy even if we stopped
-  // waiting for it, so the next launch is up to date.
-  e.waitUntil(network.catch(() => {}));
+  event.waitUntil(network.catch(() => {}));
+  const cached = (await cache.match(key)) || (page ? await cache.match(FALLBACK_PAGE) : undefined);
+  if (!cached) return network; // (nothing to fall back to: first visit, or a new file)
 
-  const saved = () => caches.match(req, { ignoreSearch: true })
-    .then((r) => r || (req.mode === 'navigate' ? caches.match('./index.html') : undefined));
+  // While the connection is poor, everything but pages comes from the cache.
+  // (Pages always try the network: they decide whether the connection is poor,
+  // so a page and its scripts come from the same version.)
+  if (!page && Date.now() < slowUntil) return cached;
 
-  e.respondWith(new Promise((resolve) => {
-    let settled = false;
-    const finish = (r) => { if (!settled && r) { settled = true; clearTimeout(timer); resolve(r); } };
-    // Server too slow: use the saved copy (if there is none, keep waiting).
-    const wait = Date.now() < serverSlowUntil ? 0 : TIMEOUT_MS;
-    const timer = setTimeout(() => saved().then((r) => {
-      if (r) serverSlowUntil = Date.now() + 10000;
-      finish(r);
-    }), wait);
-    network.then(finish, () => {
-      serverSlowUntil = Date.now() + 10000;
-      saved().then((r) => finish(r || Response.error()));
-    });
-  }));
-});
+  // Network first; the cached copy when offline or after NETWORK_TIMEOUT
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      slowUntil = Date.now() + SLOW_MODE;
+      resolve(cached);
+    }, NETWORK_TIMEOUT);
+  });
+  const answer = network.then((response) => {
+    if (page) slowUntil = 0; // (a page in time: the connection is fine again)
+    return response;
+  }, () => cached); // (offline: fails at once, no wait)
+  return Promise.race([answer.finally(() => clearTimeout(timer)), late]);
+}

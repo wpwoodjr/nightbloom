@@ -91,7 +91,8 @@
 <script src="audio.js"></script>
 <script src="main.js"></script>
 <script>
-  if ('serviceWorker' in navigator) {
+  // (service workers need http(s), not file://; localhost counts as secure)
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}));
   }
 </script>

@@ -16,7 +16,7 @@ as a PWA.
 - `index.html`: page, CSS, launch screen (fading "nightbloom" title and the "touch to paint" prompt), sound and fullscreen buttons, service worker registration.
 - `main.js`: WebGL2 renderer, input and brush logic. Tunables are at the top.
 - `audio.js`: `Sound` module: pad chords, FM chimes, reverb and echo, brush noise, touch tones. Starts on the first touch (browsers block audio before a gesture).
-- `sw.js`: service worker. Fetches from the network first with `cache: 'no-cache'`, and falls back to the saved copy when offline or after `TIMEOUT_MS` (2.5 s). Once one request times out, the rest of that launch uses saved copies immediately, and slow downloads still refresh the cache in the background. If you add or rename files, update `ASSETS`.
+- `sw.js`: service worker, based on the `pwa` skill's template (that skill's `test-sw.mjs` passes against it). Network first for every file with `cache: 'no-cache'` (checks with the server past GitHub Pages' 10-minute `max-age`; an unchanged file is a quick 304). Falls back to the saved copy when offline or after `NETWORK_TIMEOUT` (2.5 s). After a timeout, everything but pages comes from the cache for `SLOW_MODE` (30 s), still refreshed in the background. Pages always try the network, so a page and its scripts come from the same version. Responses go to the page marked `no-cache` (`checkEachTime`); otherwise a reload after a deploy could reuse the tab's in-memory old script. Pages are cached without their query string. If you add, rename or remove files, update `APP_SHELL` and bump `CACHE_VERSION`.
 - `manifest.webmanifest` and icons: icons were rendered with a canvas script in headless Chromium (spiral trails on black). `icon-maskable-512.png` has extra padding.
 
 ## How rendering works (main.js)
