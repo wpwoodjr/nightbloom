@@ -51,6 +51,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 
 - Clamp `dt` to ≥ 0. The first `requestAnimationFrame` timestamp can be earlier than `performance.now()` taken at startup, which made the brush deposit negative paint.
 - The canvas is `inset: 0; width: 100%; height: 100%`, and touches map through `canvas.getBoundingClientRect()`. Using `100vh` or `innerHeight` put touches off near the bottom of the screen on mobile whenever the browser toolbar was showing.
+- **Fullscreen button** (follows the `fullscreen-button` skill): shown only when `canToggleFS()`. That means the API exists (iPhones have none), and either fullscreen is on (so the button can exit) or the page isn't a fullscreen installed app, unless `appInWindow()` says that app is really in a window. `display-mode: fullscreen` alone can't be trusted: ChromeOS/Googlebook installed apps report it in a normal window. `appInWindow()` compares `outerWidth`/`outerHeight` with `screen` and `screen.avail*`: less than 90% of the screen, or no bigger than the room beside a taskbar. The 90% leaves room for the black strip by a camera cutout in a phone's fullscreen app. Listen to only one change event (Chrome fires both the plain and webkit ones), and lay out again 400 ms after it, because phones report the final size late.
 - Mobile Chrome's `PointerEvent.width`/`height` are in CSS px. Use `getCoalescedEvents()` for smooth strokes.
 
 ## Audio (audio.js)

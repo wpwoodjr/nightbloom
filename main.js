@@ -353,27 +353,54 @@
     Sound.start();
     muteBtn.classList.toggle('muted', Sound.toggleMute());
   });
-  // Fullscreen toggle (upper right). Hidden where the API doesn't exist (iPhone
-  // Safari) and in the installed app when it already runs fullscreen on its own.
+  // Fullscreen toggle (upper right). Works with the standard API or Safari's
+  // webkit-prefixed one (older iPads). Shown only where the page can switch
+  // fullscreen: not without the API (iPhones), not in a fullscreen installed
+  // app (the manifest decides there) unless that app is really in a window,
+  // and always while fullscreen is on, so the same button can exit.
   const fsBtn = document.getElementById('fs');
   const fsPath = fsBtn.querySelector('path');
-  const root = document.documentElement;
-  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
-  const canFS = !!(root.requestFullscreen || root.webkitRequestFullscreen);
-  // display-mode can't be trusted on its own: Chrome reports "fullscreen" while
-  // *we* are fullscreen via the button, and an installed app on ChromeOS reports
-  // it even in a normal window. So only hide the button when no element is
-  // fullscreen AND the app's window really covers the screen. "Covers" is
-  // measured against the available area (screen minus system bars), not the
-  // full screen: a fullscreen phone app can come up a little short of the full
-  // screen size (camera cutout, nav bar), while a desktop/ChromeOS app window,
-  // even maximized, is smaller than the available area by its title bar.
+  const fsEnabled = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+  // (Promises either way: the prefixed calls return nothing.)
+  const requestFS = (el) => {
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    return req ? Promise.resolve(req.call(el, { navigationUI: 'hide' })) : Promise.reject(new Error('no fullscreen'));
+  };
+  const exitFS = () => {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    return exit ? Promise.resolve(exit.call(document)) : Promise.resolve();
+  };
+  // Only the prefixed event where the plain one doesn't exist (Chrome fires both).
+  const FS_CHANGE = 'onfullscreenchange' in document ? 'fullscreenchange' : 'webkitfullscreenchange';
   const appFS = window.matchMedia('(display-mode: fullscreen)');
-  const coversScreen = () => innerWidth >= screen.availWidth - 2 && innerHeight >= screen.availHeight - 2;
+  // A "fullscreen" installed app that is really in a window (a Googlebook, or a
+  // phone's desktop mode): well short of the screen (beyond a strip by a camera
+  // cutout), or only as big as the room beside a taskbar (maximized).
+  const appInWindow = () => {
+    const short = (win, whole, room) => win < whole * 0.9 || (win <= room && room < whole);
+    return short(outerWidth, screen.width, screen.availWidth) || short(outerHeight, screen.height, screen.availHeight);
+  };
+  const canToggleFS = () => {
+    if (!fsEnabled()) return false;
+    if (fsElement()) return true;
+    return !appFS.matches || appInWindow();
+  };
+  const toggleFS = () => {
+    if (!canToggleFS()) return;
+    try {
+      if (fsElement()) exitFS().catch(() => {});
+      else requestFS(document.documentElement).catch(() => {});
+    } catch (_) {} // old prefixed versions can throw instead of rejecting
+  };
   const updateFSButton = () => {
-    const hide = !canFS || (!fsElement() && appFS.matches && coversScreen());
-    fsBtn.style.display = hide ? 'none' : '';
-    muteBtn.style.right = hide ? 'max(14px, env(safe-area-inset-right))' : '';
+    const show = canToggleFS(), on = !!fsElement();
+    fsBtn.style.display = show ? '' : 'none';
+    muteBtn.style.right = show ? '' : 'max(14px, env(safe-area-inset-right))';
+    fsBtn.setAttribute('aria-pressed', String(on));
+    fsPath.setAttribute('d', on
+      ? 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5'   // arrows in: exit
+      : 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'); // corners out: enter
   };
   updateFSButton();
   if (appFS.addEventListener) appFS.addEventListener('change', updateFSButton);
@@ -381,25 +408,17 @@
   fsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     Sound.start();
-    if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else {
-      const r = (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: 'hide' });
-      if (r && r.catch) r.catch(() => {});
-    }
+    toggleFS();
   });
-  const onFSChange = () => {
-    fsPath.setAttribute('d', fsElement()
-      ? 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5'   // arrows in: exit
-      : 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'); // corners out: enter
+  document.addEventListener(FS_CHANGE, () => {
     updateFSButton();
-    setTimeout(resize, 50);
-  };
-  document.addEventListener('fullscreenchange', onFSChange);
-  document.addEventListener('webkitfullscreenchange', onFSChange);
+    resize();
+    setTimeout(resize, 400); // some phones animate in and report the final size late
+  });
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') muteBtn.click();
-    if ((e.key === 'f' || e.key === 'F') && canFS) fsBtn.click();
+    if (e.key === 'f' || e.key === 'F') toggleFS();
     if (e.key === 'c' || e.key === 'C') clearAll();
   });
 
