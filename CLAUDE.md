@@ -1,0 +1,75 @@
+# Nightbloom
+
+A meditative painting toy: paint with light on black. Strokes look like
+watercolor, are brightest under the fingers, then recede (shrink, swirl and
+fade) into the darkness while generative ambient music plays. Plain HTML, CSS
+and JS with WebGL2 and Web Audio. No build step, no dependencies. Installable
+as a PWA.
+
+- Live site: https://wpwoodjr.github.io/nightbloom/ (GitHub Pages from `main`, root folder)
+- Repo: github.com/wpwoodjr/nightbloom, MIT license
+- Deploy: commit and push to `main`. Pages rebuilds in about a minute, and installed apps pick up changes on their next launch.
+- The owner plays it on an Android phone, so judge changes on mobile first: touch, performance, browser toolbars.
+
+## Files
+
+- `index.html`: page, CSS, launch screen (fading "nightbloom" title and the "touch to paint" prompt), sound and fullscreen buttons, service worker registration.
+- `main.js`: WebGL2 renderer, input and brush logic. Tunables are at the top.
+- `audio.js`: `Sound` module: pad chords, FM chimes, reverb and echo, brush noise, touch tones. Starts on the first touch (browsers block audio before a gesture).
+- `sw.js`: service worker. Fetches from the network first with `cache: 'no-cache'`, and falls back to the saved copy when offline or after `TIMEOUT_MS` (2.5 s). Once one request times out, the rest of that launch uses saved copies immediately, and slow downloads still refresh the cache in the background. If you add or rename files, update `ASSETS`.
+- `manifest.webmanifest` and icons: icons were rendered with a canvas script in headless Chromium (spiral trails on black). `icon-maskable-512.png` has extra padding.
+
+## How rendering works (main.js)
+
+Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled storage). Each frame does three passes:
+
+1. **Feedback**: resample the previous frame slightly smaller (`SHRINK`) and rotated (`ROTATE`) toward a slowly wandering vanishing point, warp it with a noise flow field (`FLOW`), and fade it (`DECAY`). Resampling uses **Catmull-Rom bicubic**. Bilinear blurs a little more every frame until everything turns to mush, and adding a sharpening kernel made the loop unstable (it blew out to white).
+2. **Splat**: one draw per stroke segment per finger. Brush features: ragged noise edges, pigment granulation, pooled rim, white-hot core, and an "equivalent stacking" alpha formula.
+3. **Display**: cheap bloom, finger glow, tone mapping, paper grain, vignette and dither.
+
+### Stroke deposition: hard-won details, don't regress these
+
+- A held-still finger paints a full dot each frame. A moving finger paints segments **without hard caps**: each segment fades in and out over the brush's chord (half chord `hw = sqrt(R² − d²)`). Adjacent segments add up exactly to one smooth stroke, and the weight is multiplied by `max(1, 2·hw/L)` so a pixel gets paint in proportion to how long the brush covered it.
+  - Round overlapping caps caused **beads** (double paint at every joint).
+  - Hard flat cuts caused **combing**: the painting shifts each frame, so the seams no longer lined up.
+  - Pure one-coverage weighting made moving strokes **far dimmer** than holding still.
+- Weights above 1 go through `aw = 1 − (1 − a)^w`, scaling RGB to match, so the blend (`ONE, ONE_MINUS_SRC_ALPHA`) stays valid.
+- Every color term must carry some alpha. Otherwise repeated painting in one spot piles up light without limit (blooms went white).
+
+### Brush size
+
+`BRUSH × speedF × contact × bloom`:
+
+- **speedF**: `0.1 + 1.3 / (1 + 2.5·speed)`. Slow strokes are fat, flicks are thin.
+- **contact**: `PointerEvent` width/height compared with a typical size learned from recent touches (clamped 0.5–2). Devices that report a constant size are unaffected.
+- **Bloom**: holding still spreads the dab (`BLOOM_*`). "Still" means **net** movement over the last 0.3 s, not instantaneous speed, because a resting finger jitters constantly. The bloom center (`p.anchor`) glides after the finger.
+  - The bloom outline is defined in the dab's own frame (lobes and frills by direction around the center, distance relative to the radius), so it grows smoothly instead of averaging into a disc.
+  - The finger glow and the white core stay finger-sized during a bloom.
+
+### Other gotchas
+
+- Clamp `dt` to ≥ 0. The first `requestAnimationFrame` timestamp can be earlier than `performance.now()` taken at startup, which made the brush deposit negative paint.
+- The canvas is `inset: 0; width: 100%; height: 100%`, and touches map through `canvas.getBoundingClientRect()`. Using `100vh` or `innerHeight` put touches off near the bottom of the screen on mobile whenever the browser toolbar was showing.
+- Mobile Chrome's `PointerEvent.width`/`height` are in CSS px. Use `getCoalescedEvents()` for smooth strokes.
+
+## Audio (audio.js)
+
+- D major pentatonic over slowly changing chords (D, Bm, G, A, Em), each held 14–20 s with long crossfades. Sparse ambient chimes play every 2.5–8.5 s.
+- **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
+- **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
+- `VOLUME` is the master level. `M` mutes.
+
+## Testing without a phone
+
+Use headless Chromium (`/usr/bin/chromium`). Node 20 is available, but there's no PIL or Playwright.
+
+- **Use `--use-angle=gl`.** The default SwiftShader renderer had a bug that reads a uniform (`res` in the splat shader) as zero, turning everything into NaN and a black screen. That was the renderer's bug, not ours.
+- `--screenshot` returns white for this WebGL page. Instead, make a test copy with `preserveDrawingBuffer: true`, write `canvas.toDataURL()` into the DOM after a delay, run with `--dump-dom --virtual-time-budget=N`, and decode the PNG.
+- Under virtual time `requestAnimationFrame` barely runs. Shim it with `requestAnimationFrame = cb => setTimeout(() => cb(performance.now()), 16)` in an injected script that loads before `main.js`.
+- Simulate touches with `new PointerEvent('pointerdown'|'pointermove'|'pointerup', { pointerId, clientX, clientY, width, height, pointerType: 'touch', bubbles: true })` dispatched on `#c`.
+- For service worker and installability checks, drive Chromium over CDP: run with `--remote-debugging-port`, use `node --experimental-websocket`, and call `Page.getInstallabilityErrors`, `Page.getAppManifest`, and `Network.emulateNetworkConditions` for offline. Service workers need `localhost` or HTTPS.
+- Keep test files in the session scratchpad, not in the repo.
+
+## Local serving
+
+`python3 -m http.server 8000` in this folder, then open http://localhost:8000. From the same phone, `localhost` works through the Android Linux terminal's port forwarding, and service workers only run on `localhost` or HTTPS, not a LAN IP. The published HTTPS site is the normal way to play and install it.
