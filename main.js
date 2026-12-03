@@ -22,6 +22,11 @@
   const DECAY = 0.16;      // per second; fade into darkness
   const FLOW = 0.09;       // strength of the watery flow field
   const MAX_SIM_PIXELS = 1.6e6;
+  // With no finger down for this long, the painting has faded to black (by
+  // about 50 s), so stop rendering until the next touch to save battery.
+  const SLEEP_AFTER = 60;
+  // The buttons dim this long after the last touch, mouse move or key press.
+  const ICON_DIM_AFTER = 60000;
   // Brush size = BRUSH * speed factor * finger contact factor * bloom.
   const BRUSH = 0.034;       // base radius, as a fraction of the screen's short side
   const TAP_SIZE = 0.3;      // a new touch starts at this fraction of the resting size...
@@ -372,6 +377,7 @@
 
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    wake();
     firstInteraction();
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     const [x, y] = toUV(e);
@@ -481,6 +487,20 @@
     resize();
     setTimeout(resize, 400); // some phones animate in and report the final size late
   });
+
+  // Dim the buttons after a quiet minute; any touch, mouse move or key brings
+  // them back. (Reset at most once a second: pointermove fires constantly.)
+  let dimTimer = 0, lastActivity = -1e9;
+  const activity = () => {
+    const now = performance.now();
+    if (now - lastActivity < 1000) return;
+    lastActivity = now;
+    document.body.classList.remove('idle');
+    clearTimeout(dimTimer);
+    dimTimer = setTimeout(() => document.body.classList.add('idle'), ICON_DIM_AFTER);
+  };
+  for (const type of ['pointerdown', 'pointermove', 'keydown']) window.addEventListener(type, activity, { passive: true });
+  activity();
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') muteBtn.click();
@@ -622,10 +642,22 @@
   const colBuf = new Float32Array(MAXP * 3);
 
   let last = performance.now();
+  let lastPaint = 0, sleeping = false;
+  // Restart the loop after sleeping (see SLEEP_AFTER).
+  function wake() {
+    if (!sleeping) return;
+    sleeping = false;
+    last = performance.now();
+    requestAnimationFrame(frame);
+  }
   function frame(now) {
     const dt = Math.max(0, Math.min((now - last) / 1000, 1 / 20));
     last = now;
     time += dt;
+    for (const p of pointers.values()) if (p.down) lastPaint = time;
+    // Long idle: clear what little is left, draw this last (black) frame, stop.
+    const sleepNow = !pointers.size && time - lastPaint > SLEEP_AFTER;
+    if (sleepNow) clearAll();
 
     // Vanishing point wanders slowly.
     const cx = 0.5 + 0.07 * Math.sin(time * 0.071) + 0.03 * Math.sin(time * 0.23);
@@ -671,9 +703,11 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     Sound.update(pointers.values());
+    if (sleepNow) { sleeping = true; return; }
     requestAnimationFrame(frame);
   }
 
+  window.addEventListener('resize', wake);
   window.addEventListener('resize', resize);
   if (window.visualViewport) visualViewport.addEventListener('resize', resize);
   if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas);
