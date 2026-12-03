@@ -132,6 +132,13 @@ const Sound = (() => {
   // user gesture on Android, so this can fail then; main.js calls it again on
   // pointerup, and anything scheduled in between plays as soon as it resumes.
   function start() {
+    // Safari (iOS 17+): play as media, so Silent mode doesn't mute it. (By
+    // default Web Audio there is "ambient": muted by the silent switch.) This
+    // pauses other apps' audio while Nightbloom plays. Set on the first touch,
+    // not at load, so merely opening the page doesn't interrupt anything.
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+      try { navigator.audioSession.type = 'playback'; } catch (_) {}
+    }
     build();
     if (!ctx) return;
     if (ctx.state === 'suspended') ctx.resume();
