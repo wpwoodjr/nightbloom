@@ -43,39 +43,69 @@
       return v / .9375;
     }`;
 
-  // The flow field spans only a few noise cells across the screen, so its
-  // average over the screen isn't zero: it used to push all the paint one way
-  // (right, for the first minute after every launch). The CPU computes that
-  // average each frame (flowMeanAt) and the shader subtracts it, leaving only
-  // local swirls. That needs the same noise values on both sides, so this
-  // noise uses an integer hash: the float hash above is chaotic, and GPU vs JS
-  // rounding would give completely different values.
-  const FLOW_NOISE = `
+  // The watery flow. It spans only a few noise cells across the screen, so its
+  // average isn't zero: left alone it pushed the paint one way (right and up,
+  // the same every launch, since time starts at 0). Two tiny passes average the
+  // flow weighted by where the paint is (FLOWCELLS_FS, FLOWMEAN_FS), and the
+  // feedback pass subtracts that, leaving only local swirls.
+  // All run on the GPU from this same code, so they agree even on GPUs whose
+  // number conversions differ from JS (a CPU copy of the average went wrong on
+  // a phone and made the drift worse).
+  const FLOW_GLSL = `
+    // Integer hash, kept to well-defined operations: non-negative before the
+    // int->uint conversion, and only 24 bits converted to float.
     float ihash(vec2 p){
-      uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
-      return float((q.x ^ q.y) * 1597334673u) * (1./4294967295.);
+      uvec2 q = uvec2(ivec2(p) + 65536) * uvec2(1597334673u, 3812015801u);
+      return float(((q.x ^ q.y) * 1597334673u) >> 8u) * (1./16777215.);
     }
     float fnoise(vec2 p){
       vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.-2.*f);
       return mix(mix(ihash(i), ihash(i+vec2(1,0)), u.x), mix(ihash(i+vec2(0,1)), ihash(i+vec2(1,1)), u.x), u.y);
-    }`;
-  const ihash = (x, y) => (Math.imul((Math.imul(x, 1597334673) ^ Math.imul(y, 3812015801 | 0)) >>> 0, 1597334673) >>> 0) / 4294967295;
-  const fnoise = (x, y) => {
-    const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
-    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
-    const a = ihash(ix, iy), b = ihash(ix + 1, iy), c = ihash(ix, iy + 1), d = ihash(ix + 1, iy + 1);
-    return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy;
-  };
-  // Mirror of the shader's flow, averaged over an 8x8 grid of the screen.
-  function flowMeanAt(t, aspX, cx, cy) {
-    let sx = 0, sy = 0;
-    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) {
-      const qx = ((i + 0.5) / 8 - cx) * aspX * 2.2, qy = ((j + 0.5) / 8 - cy) * 2.2;
-      sx += fnoise(qx, qy + t * .06) - .5 + .5 * (fnoise(qx * 3.3 + 3, qy * 3.3 + t * .1) - .5);
-      sy += fnoise(qx + 7.3 - t * .06, qy + 2.1 - t * .06) - .5 + .5 * (fnoise(qx * 3.3 + 1.7 - t * .1, qy * 3.3 + 9 - t * .1) - .5);
     }
-    return [sx / 64, sy / 64];
-  }
+    // p: position relative to the vanishing point, in aspect-corrected units
+    vec2 flowAt(vec2 p, float time){
+      vec2 q = p*2.2;
+      vec2 f = vec2(fnoise(q + vec2(0., time*.06)), fnoise(q + vec2(7.3, 2.1) - time*.06)) - .5;
+      return f + .5*(vec2(fnoise(q*3.3 + vec2(3., time*.1)), fnoise(q*3.3 + vec2(1.7, 9.) - time*.1)) - .5);
+    }`;
+
+  // Net drift removal, in two tiny passes:
+  // 1. FLOWCELLS_FS, on a 32x32 grid: the flow at each cell, and how much paint
+  //    is in it (16 taps). A faint Gaussian around the vanishing point keeps it
+  //    defined on an empty screen.
+  // 2. FLOWMEAN_FS, one pixel: the paint-weighted average of the flow.
+  // Subtracting that keeps the painting as a whole from sliding anywhere: it
+  // still warps and swirls, but its centre stays put. Values are stored as
+  // x*.5+.5 so they also fit 8-bit targets.
+  const CELLS = 32;
+  const FLOWCELLS_FS = `#version 300 es
+    precision highp float;
+    out vec4 o;
+    uniform sampler2D paint;
+    uniform vec2 center;
+    uniform float aspX, time;
+    ${FLOW_GLSL}
+    void main(){
+      vec2 cell = floor(gl_FragCoord.xy), uv = (cell + .5)/${CELLS}.;
+      float b = 0.;
+      for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++)
+        b += dot(texture(paint, (cell + (vec2(i, j) + .5)/4.)/${CELLS}.).rgb, vec3(1.));
+      vec2 p = (uv - center) * vec2(aspX, 1.);
+      float w = b/16. + .002*exp(-dot(p, p)/(2.*.25*.25));
+      o = vec4(flowAt(p, time)*.5 + .5, w, 1.);
+    }`;
+  const FLOWMEAN_FS = `#version 300 es
+    precision highp float;
+    out vec4 o;
+    uniform sampler2D cells;
+    void main(){
+      vec2 sum = vec2(0.); float sw = 0.;
+      for (int j = 0; j < ${CELLS}; j++) for (int i = 0; i < ${CELLS}; i++) {
+        vec4 c = texelFetch(cells, ivec2(i, j), 0);
+        sum += c.z*(c.xy*2. - 1.); sw += c.z;
+      }
+      o = vec4(sum/max(sw, 1e-6)*.5 + .5, 0., 1.);
+    }`;
 
   const VS = `#version 300 es
     in vec2 pos; out vec2 uv;
@@ -87,9 +117,9 @@
     uniform sampler2D prev;
     uniform vec2 res, center;
     uniform float dt, time, shrink, rot, decay, flowAmt, floorSub;
-    uniform vec2 flowMean;
+    uniform sampler2D flowMeanTex;
     ${NOISE}
-    ${FLOW_NOISE}
+    ${FLOW_GLSL}
     vec4 sampleCR(sampler2D tex, vec2 uv, vec2 size){
       vec2 sp = uv*size, t1 = floor(sp - .5) + .5, f = sp - t1;
       vec2 w0 = f*(-.5 + f*(1. - .5*f)), w1 = 1. + f*f*(-2.5 + 1.5*f);
@@ -105,10 +135,8 @@
       vec2 p = (uv - center) * asp;
       float a = rot*dt;
       p = mat2(cos(a), sin(a), -sin(a), cos(a)) * p * exp(shrink*dt);
-      vec2 q = p*2.2;
-      vec2 flow = vec2(fnoise(q + vec2(0., time*.06)), fnoise(q + vec2(7.3, 2.1) - time*.06)) - .5;
-      flow += .5*(vec2(fnoise(q*3.3 + vec2(3., time*.1)), fnoise(q*3.3 + vec2(1.7, 9.) - time*.1)) - .5);
-      p += (flow - flowMean) * flowAmt * dt;
+      vec2 flowMean = texture(flowMeanTex, vec2(.5)).xy*2. - 1.;
+      p += (flowAt(p, time) - flowMean) * flowAmt * dt;
       vec2 s = p/asp + center;
       // Bicubic resample: bilinear would soften the painting a little more
       // every frame; Catmull-Rom keeps pigment edges crisp and never amplifies.
@@ -248,9 +276,10 @@
     return { p, u };
   }
 
-  let feedback, splat, display;
+  let feedback, splat, display, flowCells, flowMean;
   try {
     feedback = program(FEEDBACK_FS); splat = program(SPLAT_FS); display = program(DISPLAY_FS);
+    flowCells = program(FLOWCELLS_FS); flowMean = program(FLOWMEAN_FS);
   } catch (e) {
     hint.textContent = 'shader error'; console.error(e); return;
   }
@@ -291,6 +320,7 @@
   const BYTE = { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, storeScale: 0.2, floorSub: 0.5 / 255 };
   let FMT = BYTE;
   { const t = makeTarget(4, 4, HALF); if (t.ok) FMT = HALF; freeTarget(t); }
+  const cellTarget = makeTarget(CELLS, CELLS, FMT), meanTarget = makeTarget(1, 1, FMT);
 
   let A = null, B = null, simW = 0, simH = 0;
   let view = { left: 0, top: 0, width: 1, height: 1 };
@@ -468,8 +498,29 @@
 
   // ---- passes --------------------------------------------------------------
   let time = 0;
+  // The flow starts at a random point in its pattern each launch, so sessions
+  // don't share whatever local drift the pattern has early on.
+  const flowT0 = Math.random() * 1000;
 
   function runFeedback(src, dst, dt, flowAmt, cx, cy) {
+    gl.disable(gl.BLEND);
+    // Paint-weighted mean flow (see FLOWCELLS_FS).
+    gl.bindFramebuffer(gl.FRAMEBUFFER, cellTarget.fbo);
+    gl.viewport(0, 0, CELLS, CELLS);
+    gl.useProgram(flowCells.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex);
+    gl.uniform1i(flowCells.u.paint, 0);
+    gl.uniform2f(flowCells.u.center, cx, cy);
+    gl.uniform1f(flowCells.u.aspX, dst.w / dst.h);
+    gl.uniform1f(flowCells.u.time, time + flowT0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, meanTarget.fbo);
+    gl.viewport(0, 0, 1, 1);
+    gl.useProgram(flowMean.p);
+    gl.bindTexture(gl.TEXTURE_2D, cellTarget.tex);
+    gl.uniform1i(flowMean.u.cells, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
     gl.viewport(0, 0, dst.w, dst.h);
     gl.disable(gl.BLEND);
@@ -479,10 +530,11 @@
     gl.uniform1i(u.prev, 0);
     gl.uniform2f(u.res, dst.w, dst.h);
     gl.uniform2f(u.center, cx, cy);
-    const [mx, my] = flowMeanAt(time, dst.w / dst.h, cx, cy);
-    gl.uniform2f(u.flowMean, mx, my);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, meanTarget.tex);
+    gl.uniform1i(u.flowMeanTex, 1);
+    gl.activeTexture(gl.TEXTURE0);
     gl.uniform1f(u.dt, dt);
-    gl.uniform1f(u.time, time);
+    gl.uniform1f(u.time, time + flowT0);
     gl.uniform1f(u.shrink, SHRINK);
     gl.uniform1f(u.rot, ROTATE);
     gl.uniform1f(u.decay, DECAY);
