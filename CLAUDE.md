@@ -61,7 +61,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
   - as the painting fades (`CHIMES_FROM`–`CHIMES_TO`, 12–30 s), ambient chimes get 5× rarer (`IDLE_RARITY`). The chime timer keeps ticking and skips most chimes, so they return within a few seconds of the next touch.
   - later (`LEAVES_FROM`–`LEAVES_TO`, 30–55 s), the pad drops to `IDLE_PAD` (10%), the remaining ambient chimes to `IDLE_CHIME` (half volume), and the leaves rise to `LEAVES_LEVEL`.
   - the leaves are a 9 s stereo loop of tiny noise crackles (denser in gusts), plus band-passed wind, under a wandering "gust" gain. The loop is built the first time it's needed. `idleTick()` runs every 250 ms and drifts into the leaves slowly (time constant 3 s).
-  - on a touch, the pad returns with a 1.2 s time constant and the leaves fade out gently (`LEAVES_FADE_OUT`, 2 s: mostly gone in about 4 s). A faster fade sounded like the leaves suddenly stopping.
+  - on a touch, the pad returns with a 1.2 s time constant and the leaves fade out gently (`LEAVES_FADE_OUT`, 4 s: mostly gone in about 9 s). Faster fades (0.4 s, then 2 s) felt too abrupt.
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
 - **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
 - `VOLUME` is the master level, set at once so the first touch's tone is audible; only the pad bus fades in. (A master fade-in made the first touch silent.) `M` mutes.

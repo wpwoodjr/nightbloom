@@ -17,7 +17,7 @@ const Sound = (() => {
   const CHIMES_FROM = 12, CHIMES_TO = 30, IDLE_RARITY = 5;
   const LEAVES_FROM = 30, LEAVES_TO = 55, IDLE_PAD = 0.1, IDLE_CHIME = 0.5;
   const PAD_LEVEL = 0.2, LEAVES_LEVEL = 1.5;
-  const LEAVES_FADE_OUT = 2; // time constant (s): mostly gone ~4 s after a touch, silent by ~8
+  const LEAVES_FADE_OUT = 4; // time constant (s): mostly gone ~9 s after a touch, silent by ~16
   let lastActive = 0, idleWas = 0, leaves = null, noiseBuf = null;
   // 0 while painting or recently, easing to 1 between `from` and `to` seconds idle.
   const idleAmount = (from, to) => {
