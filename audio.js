@@ -7,6 +7,11 @@ const Sound = (() => {
   let ctx = null, master, padBus, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
   let started = false, muted = false;
   const VOLUME = 0.55;
+  // Once the painting has faded to black, ambient chimes thin out until the
+  // next touch: they start thinning IDLE_FROM seconds after the last finger
+  // lifts and reach IDLE_RARITY times rarer by IDLE_TO.
+  const IDLE_FROM = 12, IDLE_TO = 30, IDLE_RARITY = 5;
+  let lastActive = 0;
 
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -99,6 +104,7 @@ const Sound = (() => {
     noiseGain.connect(master); noiseGain.connect(reverbIn);
     noise.start();
 
+    lastActive = ctx.currentTime;
     chordLoop();
     setTimeout(ambientChime, 4000);
 
@@ -155,7 +161,11 @@ const Sound = (() => {
   }
 
   function ambientChime() {
-    if (!muted) {
+    // Chimes still tick every 2.5-8.5 s but mostly stay silent when idle, so
+    // they come back within a few seconds of the next touch.
+    const s = Math.min(1, Math.max(0, (ctx.currentTime - lastActive - IDLE_FROM) / (IDLE_TO - IDLE_FROM)));
+    const chance = 1 / (1 + (IDLE_RARITY - 1) * s * s * (3 - 2 * s));
+    if (!muted && Math.random() < chance) {
       const chord = CHORDS[(chordIdx + CHORDS.length - 1) % CHORDS.length];
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));
       chime(m, 0.06 + Math.random() * 0.08, Math.random() * 1.4 - 0.7, 0.25, 5);
@@ -193,6 +203,7 @@ const Sound = (() => {
     let energy = 0, ySum = 0, n = 0;
     for (const p of pointers) {
       if (!p.down) continue;
+      lastActive = now;
       energy += p.speed; ySum += p.y; n++;
       p.noteDist += p.frameDist;
       if (p.noteDist > 0.3 && now - p.lastNote > 0.18) {

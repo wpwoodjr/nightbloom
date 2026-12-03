@@ -56,6 +56,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 ## Audio (audio.js)
 
 - D major pentatonic over slowly changing chords (D, Bm, G, A, Em), each held 14–20 s with long crossfades. Sparse ambient chimes play every 2.5–8.5 s.
+- **Idle**: once the painting has faded (`IDLE_FROM` 12 s after the last finger lifts), ambient chimes thin out, reaching 5× rarer (`IDLE_RARITY`) by `IDLE_TO` (30 s). The chime timer keeps ticking and skips most chimes, so chimes return within a few seconds of the next touch.
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
 - **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
 - `VOLUME` is the master level. `M` mutes.
