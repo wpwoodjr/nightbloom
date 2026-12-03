@@ -11,10 +11,11 @@ const Sound = (() => {
   // next touch (times are seconds after the last finger lifts):
   //  - as the painting fades to black (CHIMES_FROM..CHIMES_TO), ambient chimes
   //    get IDLE_RARITY times rarer
-  //  - later (LEAVES_FROM..LEAVES_TO), the pad drops to IDLE_PAD of its level
+  //  - later (LEAVES_FROM..LEAVES_TO), the pad drops to IDLE_PAD of its level,
+  //    the remaining ambient chimes to IDLE_CHIME of their volume,
   //    and leaves rise to LEAVES_LEVEL
   const CHIMES_FROM = 12, CHIMES_TO = 30, IDLE_RARITY = 5;
-  const LEAVES_FROM = 18, LEAVES_TO = 45, IDLE_PAD = 0.2;
+  const LEAVES_FROM = 30, LEAVES_TO = 55, IDLE_PAD = 0.1, IDLE_CHIME = 0.5;
   const PAD_LEVEL = 0.2, LEAVES_LEVEL = 1.5;
   const LEAVES_FADE_OUT = 2; // time constant (s): mostly gone ~4 s after a touch, silent by ~8
   let lastActive = 0, idleWas = 0, leaves = null, noiseBuf = null;
@@ -265,7 +266,8 @@ const Sound = (() => {
     if (!muted && Math.random() < chance) {
       const chord = CHORDS[(chordIdx + CHORDS.length - 1) % CHORDS.length];
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));
-      chime(m, 0.06 + Math.random() * 0.08, Math.random() * 1.4 - 0.7, 0.25, 5);
+      const quiet = 1 - (1 - IDLE_CHIME) * idleAmount(LEAVES_FROM, LEAVES_TO);
+      chime(m, (0.06 + Math.random() * 0.08) * quiet, Math.random() * 1.4 - 0.7, 0.25, 5);
     }
     setTimeout(ambientChime, 2500 + Math.random() * 6000);
   }

@@ -59,7 +59,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 - D major pentatonic over slowly changing chords (D, Bm, G, A, Em), each held 14–20 s with long crossfades. Sparse ambient chimes play every 2.5–8.5 s.
 - **Idle**: when nobody is painting, the music gives way to rustling leaves (times in seconds after the last finger lifts):
   - as the painting fades (`CHIMES_FROM`–`CHIMES_TO`, 12–30 s), ambient chimes get 5× rarer (`IDLE_RARITY`). The chime timer keeps ticking and skips most chimes, so they return within a few seconds of the next touch.
-  - later (`LEAVES_FROM`–`LEAVES_TO`, 18–45 s), the pad drops to `IDLE_PAD` (20%) and the leaves rise to `LEAVES_LEVEL`.
+  - later (`LEAVES_FROM`–`LEAVES_TO`, 30–55 s), the pad drops to `IDLE_PAD` (10%), the remaining ambient chimes to `IDLE_CHIME` (half volume), and the leaves rise to `LEAVES_LEVEL`.
   - the leaves are a 9 s stereo loop of tiny noise crackles (denser in gusts), plus band-passed wind, under a wandering "gust" gain. The loop is built the first time it's needed. `idleTick()` runs every 250 ms and drifts into the leaves slowly (time constant 3 s).
   - on a touch, the pad returns with a 1.2 s time constant and the leaves fade out gently (`LEAVES_FADE_OUT`, 2 s: mostly gone in about 4 s). A faster fade sounded like the leaves suddenly stopping.
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
