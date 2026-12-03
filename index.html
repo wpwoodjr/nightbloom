@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-title" content="Nightbloom">
+<meta name="description" content="Paint with light in the dark.">
+<title>Nightbloom</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #000; overflow: hidden;
+    overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+  /* Launch screen: title drifts into focus, then the prompt appears and breathes.
+     The whole thing fades away on the first touch. */
+  #hint {
+    position: fixed; left: 0; right: 0; top: 50%; transform: translateY(-50%);
+    text-align: center; pointer-events: none; text-transform: lowercase;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    transition: opacity 2.5s ease;
+  }
+  #hint.gone { opacity: 0; }
+  #title {
+    margin: 0 0 1.6em; padding-left: .32em; /* balance trailing letter-spacing */
+    font-weight: 200; font-size: clamp(30px, 8.5vw, 60px); letter-spacing: .32em; line-height: 1.2;
+    background: linear-gradient(90deg, #ff8ad8, #c39bff 45%, #7fe6ff);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: titleIn 3.2s cubic-bezier(.2,.6,.2,1) .3s both;
+  }
+  @keyframes titleIn {
+    from { opacity: 0; letter-spacing: .12em; filter: blur(10px) drop-shadow(0 0 0 rgba(200,150,255,0)); }
+    to   { opacity: 1; letter-spacing: .32em; filter: blur(0) drop-shadow(0 0 14px rgba(200,150,255,.55)); }
+  }
+  #prompt {
+    color: #fff; font-weight: 400; font-size: 16px; letter-spacing: .3em;
+    text-shadow: 0 0 12px rgba(255,255,255,.45);
+    animation: fadeIn 1.6s ease 2.4s both, breathe 4s ease-in-out 4s infinite;
+  }
+  #prompt small {
+    display: block; margin-top: .9em; font-size: 12px; letter-spacing: .25em;
+    color: rgba(255,255,255,.75); text-shadow: none;
+  }
+  @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes breathe { 0%,100% { opacity: 1 } 50% { opacity: .6 } }
+  #mute, #fs {
+    position: fixed; top: max(14px, env(safe-area-inset-top));
+    width: 52px; height: 52px; padding: 0; cursor: pointer; z-index: 2;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(255,255,255,.18); border-radius: 50%;
+    background: rgba(255,255,255,.07); color: rgba(255,255,255,.7);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    transition: color .3s, background .3s, transform .15s; touch-action: manipulation;
+  }
+  #fs { right: max(14px, env(safe-area-inset-right)); }
+  #mute { right: calc(max(14px, env(safe-area-inset-right)) + 64px); }
+  #mute svg, #fs svg { width: 26px; height: 26px; }
+  #mute:hover, #fs:hover { color: #fff; background: rgba(255,255,255,.14); }
+  #mute:active, #fs:active { transform: scale(.92); background: rgba(255,255,255,.22); }
+  /* Installed app already runs fullscreen: no need for the fullscreen button. */
+  @media (display-mode: fullscreen) {
+    #fs { display: none; }
+    #mute { right: max(14px, env(safe-area-inset-right)); }
+  }
+  #mute .off { display: none; }
+  #mute.muted .on { display: none; }
+  #mute.muted .off { display: inline; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">
+  <h1 id="title">nightbloom</h1>
+  <div id="prompt">touch to paint<small>sound on</small></div>
+</div>
+<button id="fs" aria-label="Toggle fullscreen" title="Fullscreen (F)">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>
+  </svg>
+</button>
+<button id="mute" aria-label="Toggle sound" title="Toggle sound (M)">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" fill-opacity=".25"/>
+    <path class="on" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>
+    <path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/>
+  </svg>
+</button>
+<script src="audio.js"></script>
+<script src="main.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}));
+  }
+</script>
+</body>
+</html>

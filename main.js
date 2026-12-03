@@ -1,0 +1,541 @@
+// Watercolor light painting on black.
+// Every frame the painting is resampled slightly smaller (toward a slowly
+// drifting vanishing point), rotated, warped by a gentle flow field, diffused
+// and faded, so trails recede into the darkness.
+'use strict';
+
+(() => {
+  const canvas = document.getElementById('c');
+  const hint = document.getElementById('hint');
+  const muteBtn = document.getElementById('mute');
+
+  const gl = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    premultipliedAlpha: false, powerPreference: 'high-performance',
+  });
+  if (!gl) { hint.innerHTML = 'WebGL2 is not available on this device'; return; }
+
+  // ---- tunables ------------------------------------------------------------
+  const MAXP = 10;
+  const SHRINK = 0.075;    // per second; how fast trails recede (shrink)
+  const ROTATE = 0.035;    // radians per second of slow swirl
+  const DECAY = 0.16;      // per second; fade into darkness
+  const FLOW = 0.09;       // strength of the watery flow field
+  const MAX_SIM_PIXELS = 1.6e6;
+  // Brush size = BRUSH * speed factor * finger contact factor * bloom.
+  const BRUSH = 0.034;       // base radius, as a fraction of the screen's short side
+  const BLOOM_DELAY = 0.35;  // seconds of holding still before paint starts to spread
+  const BLOOM_TIME = 3.2;    // seconds to reach full bloom
+  const BLOOM_MAX = 3.4;     // full bloom radius multiplier
+
+  // ---- shaders -------------------------------------------------------------
+  const NOISE = `
+    float hash(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+    float vnoise(vec2 p){
+      vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.-2.*f);
+      return mix(mix(hash(i), hash(i+vec2(1,0)), u.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x), u.y);
+    }
+    float fbm(vec2 p){
+      float v = 0., a = .5;
+      for (int i = 0; i < 4; i++){ v += a*vnoise(p); p = p*2.03 + vec2(17.1, 9.3); a *= .5; }
+      return v / .9375;
+    }`;
+
+  const VS = `#version 300 es
+    in vec2 pos; out vec2 uv;
+    void main(){ uv = pos*.5+.5; gl_Position = vec4(pos, 0., 1.); }`;
+
+  const FEEDBACK_FS = `#version 300 es
+    precision highp float;
+    in vec2 uv; out vec4 o;
+    uniform sampler2D prev;
+    uniform vec2 res, center;
+    uniform float dt, time, shrink, rot, decay, flowAmt, floorSub;
+    ${NOISE}
+    vec4 sampleCR(sampler2D tex, vec2 uv, vec2 size){
+      vec2 sp = uv*size, t1 = floor(sp - .5) + .5, f = sp - t1;
+      vec2 w0 = f*(-.5 + f*(1. - .5*f)), w1 = 1. + f*f*(-2.5 + 1.5*f);
+      vec2 w2 = f*(.5 + f*(2. - 1.5*f)), w3 = f*f*(-.5 + .5*f);
+      vec2 w12 = w1 + w2;
+      vec2 t0 = (t1 - 1.)/size, t3 = (t1 + 2.)/size, t12 = (t1 + w2/w12)/size;
+      return (texture(tex, vec2(t0.x, t0.y))*w0.x + texture(tex, vec2(t12.x, t0.y))*w12.x + texture(tex, vec2(t3.x, t0.y))*w3.x)*w0.y
+           + (texture(tex, vec2(t0.x, t12.y))*w0.x + texture(tex, vec2(t12.x, t12.y))*w12.x + texture(tex, vec2(t3.x, t12.y))*w3.x)*w12.y
+           + (texture(tex, vec2(t0.x, t3.y))*w0.x + texture(tex, vec2(t12.x, t3.y))*w12.x + texture(tex, vec2(t3.x, t3.y))*w3.x)*w3.y;
+    }
+    void main(){
+      vec2 asp = vec2(res.x/res.y, 1.);
+      vec2 p = (uv - center) * asp;
+      float a = rot*dt;
+      p = mat2(cos(a), sin(a), -sin(a), cos(a)) * p * exp(shrink*dt);
+      vec2 q = p*2.2;
+      vec2 flow = vec2(vnoise(q + vec2(0., time*.06)), vnoise(q + vec2(7.3, 2.1) - time*.06)) - .5;
+      flow += .5*(vec2(vnoise(q*3.3 + vec2(3., time*.1)), vnoise(q*3.3 + vec2(1.7, 9.) - time*.1)) - .5);
+      p += flow * flowAmt * dt;
+      vec2 s = p/asp + center;
+      // Bicubic resample: bilinear would soften the painting a little more
+      // every frame; Catmull-Rom keeps pigment edges crisp and never amplifies.
+      vec4 c = sampleCR(prev, s, res);
+      vec2 inb = step(vec2(0.), s) * step(s, vec2(1.));
+      c *= inb.x*inb.y * exp(-decay*dt);
+      o = max(c - floorSub, 0.);
+    }`;
+
+  const SPLAT_FS = `#version 300 es
+    precision highp float;
+    in vec2 uv; out vec4 o;
+    uniform vec2 res, a, b;
+    uniform float r, strength, seed, storeScale, startCap, wash, time;
+    uniform vec3 color;
+    ${NOISE}
+    void main(){
+      vec2 asp = vec2(res.x/res.y, 1.);
+      vec2 p = uv*asp, pa = a*asp, ba = b*asp - pa;
+      // Paint a moving brush as if it were stamped every instant along the
+      // segment: each pixel gets paint in proportion to how long the brush
+      // overlapped it (its chord across the brush / segment length), exactly like
+      // holding still. Segment ends fade in/out over that chord, so consecutive
+      // segments add up to one smooth stroke with no beads or seams, even when
+      // the painting shifts a little between frames.
+      float L = length(ba);
+      float R = r*1.9;
+      float d, w = 1.;
+      if (L < 1e-6) {
+        d = length(p - pa);                    // finger held still: a dot
+      } else {
+        vec2 dir = ba/L, rel = p - pa;
+        float s = dot(rel, dir);
+        d = abs(dir.x*rel.y - dir.y*rel.x);
+        float hw = max(sqrt(max(R*R - d*d, 0.)), 1e-4); // half chord
+        float fadeOut = clamp(.5 + (s - L)/(2.*hw), 0., 1.);
+        if (startCap > .5) {
+          if (s < 0.) d = length(rel);         // round start of a new stroke
+          w = 1. - fadeOut;
+        } else {
+          w = (clamp(.5 + s/(2.*hw), 0., 1.) - fadeOut) * max(1., 2.*hw/L);
+        }
+      }
+      if (d > R || w <= 0.) discard;
+      // ragged watercolor edge
+      float dn;
+      if (L < 1e-6) {
+        // Resting dab / bloom. Its outline is defined by direction around the
+        // centre (big lobes + fine frills) and distance relative to the radius,
+        // so as a bloom grows it expands smoothly, keeping its irregular shape.
+        vec2 rel = p - pa, cs = rel / max(d, 1e-6);
+        float lobes = fbm(cs*.9 + seed) - .5;
+        // frills vary with relative distance too (stable at the rim, d~r), so
+        // they read as a soft cauliflower edge rather than radial rays
+        float frill = fbm(cs*3. + seed*1.7 + vec2(d/r*1.4)) - .5;
+        dn = d / max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
+        dn += (fbm(rel/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
+      } else {
+        dn = d + (fbm(p*(5./r)*.35 + seed) - .5)*r*.8;
+        // Moving with a still-large brush: a creeping, cauliflower-like edge.
+        if (wash > 0.) dn += (fbm(p*9. + seed + vec2(time*.12, -time*.09)) - .5) * r * wash;
+      }
+      float body = 1. - smoothstep(r*.5, r, dn);
+      float edge = smoothstep(r*(.45 + .35*wash), r*.9, dn) * (1. - smoothstep(r*.9, r*1.05, dn));
+      // pigment granulation
+      float gran = .45 + .55*fbm(p*70. + seed*3.1) * (.6 + .4*vnoise(p*190.));
+      float core = exp(-pow(d/(r/(1. + ${(BLOOM_MAX - 1).toFixed(3)}*wash)*.33), 2.)); // finger-sized
+      float halo = exp(-pow(dn/(r*1.3), 2.)) * .12 * (1. - .7*wash);
+      // Washes are pale inside with pigment pooled at the spreading rim.
+      vec3 col = color*(body*gran*.55*(1. - .8*wash) + edge*(.85 + .9*wash) + halo) + mix(color, vec3(1.), .35)*core*.8;
+      // Every term carries some alpha so a spot painted over and over converges
+      // to a steady colour instead of piling up light (blooms went white).
+      float alpha = clamp(body*.22 + edge*.15 + halo*.5 + core*.3, 0., 1.);
+      // Equivalent of stacking the dab w times with this blend mode.
+      float a1 = clamp(alpha*strength, 0., .999);
+      float aw = 1. - pow(1. - a1, w);
+      o = vec4(col*strength*storeScale*(a1 > 1e-4 ? aw/a1 : w), aw);
+    }`;
+
+  const DISPLAY_FS = `#version 300 es
+    precision highp float;
+    in vec2 uv; out vec4 o;
+    uniform sampler2D sim;
+    uniform vec2 res;
+    uniform float time, storeScale;
+    uniform vec4 ptr[${MAXP}];
+    uniform vec3 pcol[${MAXP}];
+    uniform int np;
+    ${NOISE}
+    void main(){
+      vec2 asp = vec2(res.x/res.y, 1.);
+      vec3 c = texture(sim, uv).rgb;
+      vec3 bl = vec3(0.);
+      for (int i = 0; i < 8; i++){
+        float an = float(i)*.785398 + .4;
+        bl += texture(sim, uv + vec2(cos(an), sin(an))*.016/asp).rgb;
+        bl += texture(sim, uv + vec2(cos(an+.39), sin(an+.39))*.04/asp).rgb*.6;
+      }
+      c = (c + bl*.025) / storeScale;
+      // living light under the fingers
+      vec2 p = uv*asp;
+      for (int i = 0; i < ${MAXP}; i++){
+        if (i >= np) break;
+        vec4 q = ptr[i];
+        float d = length(p - q.xy*asp);
+        float flick = .9 + .1*sin(time*7. + float(i)*2.);
+        float inner = exp(-pow(d/(q.z*.45), 2.));
+        float g = exp(-pow(d/(q.z*2.4), 2.))*.7 + exp(-pow(d/(q.z*6.), 2.))*.15 + inner*1.8;
+        c += mix(pcol[i], vec3(1.), .5*inner) * g * q.w * flick;
+      }
+      c = 1. - exp(-c*1.15);
+      c *= .94 + .06*vnoise(gl_FragCoord.xy*.6);           // paper grain
+      c *= 1. - .4*smoothstep(.35, 1.25, length((uv-.5)*asp)); // vignette
+      c += (hash(gl_FragCoord.xy + fract(time*7.)*91.) - .5)/255.;
+      o = vec4(c, 1.);
+    }`;
+
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function program(fs) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.bindAttribLocation(p, 0, 'pos');
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) {
+      const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, '');
+      u[name] = gl.getUniformLocation(p, name);
+    }
+    return { p, u };
+  }
+
+  let feedback, splat, display;
+  try {
+    feedback = program(FEEDBACK_FS); splat = program(SPLAT_FS); display = program(DISPLAY_FS);
+  } catch (e) {
+    hint.textContent = 'shader error'; console.error(e); return;
+  }
+
+  // Fullscreen triangle.
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  // ---- render targets ------------------------------------------------------
+  gl.getExtension('EXT_color_buffer_float');
+  gl.getExtension('EXT_color_buffer_half_float');
+
+  function makeTarget(w, h, f) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, f.internal, w, h, 0, gl.RGBA, f.type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { tex, fbo, w, h, ok };
+  }
+  function freeTarget(t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
+
+  // Prefer HDR half-float; fall back to 8-bit with scaled storage + a floor
+  // subtraction so faint values still fade (8-bit decay otherwise gets stuck).
+  const HALF = { internal: gl.RGBA16F, type: gl.HALF_FLOAT, storeScale: 1, floorSub: 0 };
+  const BYTE = { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, storeScale: 0.2, floorSub: 0.5 / 255 };
+  let FMT = BYTE;
+  { const t = makeTarget(4, 4, HALF); if (t.ok) FMT = HALF; freeTarget(t); }
+
+  let A = null, B = null, simW = 0, simH = 0;
+  let view = { left: 0, top: 0, width: 1, height: 1 };
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    view = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(view.width * dpr));
+    const h = Math.max(1, Math.floor(view.height * dpr));
+    canvas.width = w; canvas.height = h;
+    const k = Math.min(1, Math.sqrt(MAX_SIM_PIXELS / (w * h)));
+    const nw = Math.max(1, Math.round(w * k)), nh = Math.max(1, Math.round(h * k));
+    if (nw === simW && nh === simH) return;
+    const nA = makeTarget(nw, nh, FMT), nB = makeTarget(nw, nh, FMT);
+    if (A) { // carry the painting over (feedback pass with dt=0 is a copy)
+      runFeedback(A, nA, 0, 0, 0.5, 0.5);
+      freeTarget(A); freeTarget(B);
+    }
+    A = nA; B = nB; simW = nw; simH = nh;
+  }
+
+  // ---- pointers ------------------------------------------------------------
+  const pointers = new Map();
+  let hueSeed = Math.random(), strokeCount = 0;
+
+  function hsv(h, s, v) {
+    h = ((h % 1) + 1) % 1;
+    const f = (n) => { const k = (n + h * 6) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+    return [f(5), f(3), f(1)];
+  }
+  // Map touches through the canvas's actual on-screen box. (Mobile browser
+  // toolbars change the visible height; window sizes and 100vh don't track it.)
+  const toUV = (e) => [(e.clientX - view.left) / view.width, 1 - (e.clientY - view.top) / view.height];
+  const aspect = () => view.width / view.height;
+
+  function firstInteraction() {
+    Sound.start();
+    if (!hint.classList.contains('gone')) hint.classList.add('gone');
+  }
+
+  // Finger contact size. Many phones report the touch ellipse (width/height in
+  // CSS px); some report a constant. Compare against a typical size learned from
+  // recent touches so it is relative: fingertip = thin, flat pad = thick. A
+  // constant report always equals the typical size, so it has no effect.
+  let typicalContact = 0;
+  const contactOf = (e) => (e.pointerType === 'touch' && e.width + e.height > 3) ? (e.width + e.height) / 2 : 0;
+  const contactFactor = (c) => (c && typicalContact)
+    ? Math.min(2, Math.max(0.5, Math.pow(c / typicalContact, 1.4))) : 1;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    firstInteraction();
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    const [x, y] = toUV(e);
+    // Golden-ratio hue walk for distinct colors; brightness varies per stroke.
+    const hue = (hueSeed + strokeCount * 0.61803) % 1;
+    const sat = 0.6 + Math.random() * 0.35;
+    const val = 0.4 + Math.random() * 0.6;
+    strokeCount++;
+    const contact = contactOf(e);
+    if (contact) typicalContact = typicalContact ? typicalContact + (contact - typicalContact) * 0.2 : contact;
+    const old = pointers.get(e.pointerId);
+    const p = {
+      id: e.pointerId, x, y, queue: [[x, y]], down: true, glow: old ? old.glow : 0,
+      hue, sat, val, color: hsv(hue, sat, val),
+      r: 0, speed: 0, frameDist: 0, noteDist: 0, lastNote: 0,
+      pen: e.pointerType === 'pen', pressure: 1, seed: Math.random() * 100,
+      contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [], anchor: null,
+    };
+    pointers.set(e.pointerId, p);
+    Sound.touch(x, p.color, hue, sat);
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const p = pointers.get(e.pointerId);
+    if (!p || !p.down) return;
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    for (const ev of (evs.length ? evs : [e])) p.queue.push(toUV(ev));
+    if (p.pen && e.pressure > 0) p.pressure = 0.4 + e.pressure;
+    const c = contactOf(e);
+    if (c) p.contactTarget = contactFactor(c);
+  });
+
+  const end = (e) => {
+    const p = pointers.get(e.pointerId);
+    if (p) p.down = false;
+    Sound.start(); // iOS sometimes only unlocks audio on touchend
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+  muteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    Sound.start();
+    muteBtn.classList.toggle('muted', Sound.toggleMute());
+  });
+  // Fullscreen toggle (upper left). Hidden where the API doesn't exist (iPhone Safari).
+  const fsBtn = document.getElementById('fs');
+  const fsPath = fsBtn.querySelector('path');
+  const root = document.documentElement;
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const canFS = !!(root.requestFullscreen || root.webkitRequestFullscreen);
+  if (!canFS) { fsBtn.style.display = 'none'; muteBtn.style.right = 'max(14px, env(safe-area-inset-right))'; }
+  fsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    Sound.start();
+    if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else {
+      const r = (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: 'hide' });
+      if (r && r.catch) r.catch(() => {});
+    }
+  });
+  const onFSChange = () => {
+    fsPath.setAttribute('d', fsElement()
+      ? 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5'   // arrows in: exit
+      : 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'); // corners out: enter
+    setTimeout(resize, 50);
+  };
+  document.addEventListener('fullscreenchange', onFSChange);
+  document.addEventListener('webkitfullscreenchange', onFSChange);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'm' || e.key === 'M') muteBtn.click();
+    if ((e.key === 'f' || e.key === 'F') && canFS) fsBtn.click();
+    if (e.key === 'c' || e.key === 'C') clearAll();
+  });
+
+  function clearAll() {
+    for (const t of [A, B]) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  // ---- passes --------------------------------------------------------------
+  let time = 0;
+
+  function runFeedback(src, dst, dt, flowAmt, cx, cy) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+    gl.viewport(0, 0, dst.w, dst.h);
+    gl.disable(gl.BLEND);
+    gl.useProgram(feedback.p);
+    const u = feedback.u;
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex);
+    gl.uniform1i(u.prev, 0);
+    gl.uniform2f(u.res, dst.w, dst.h);
+    gl.uniform2f(u.center, cx, cy);
+    gl.uniform1f(u.dt, dt);
+    gl.uniform1f(u.time, time);
+    gl.uniform1f(u.shrink, SHRINK);
+    gl.uniform1f(u.rot, ROTATE);
+    gl.uniform1f(u.decay, DECAY);
+    gl.uniform1f(u.flowAmt, flowAmt);
+    gl.uniform1f(u.floorSub, dt > 0 ? FMT.floorSub : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function drawStroke(p, dt) {
+    const pts = p.queue;
+    if (pts.length === 1) pts.push(pts[0]);
+    const asp = aspect();
+    let dist = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const dx = (pts[i][0] - pts[i - 1][0]) * asp, dy = pts[i][1] - pts[i - 1][1];
+      dist += Math.hypot(dx, dy);
+    }
+    p.frameDist = dist;
+    p.speed += (dist / Math.max(dt, 1e-3) - p.speed) * Math.min(1, dt * 12);
+    // Stillness = little *net* movement over the last ~0.3 s. A resting
+    // finger jitters back and forth (high speed, no net travel); even a slow
+    // deliberate drag has clear net travel.
+    const lastPt = pts[pts.length - 1];
+    p.hist.push([time, lastPt[0], lastPt[1]]);
+    while (p.hist.length > 2 && time - p.hist[1][0] > 0.3) p.hist.shift();
+    const h0 = p.hist[0], span = time - h0[0];
+    const net = Math.hypot((lastPt[0] - h0[1]) * asp, lastPt[1] - h0[2]) / Math.max(span, 0.1);
+    const still = net < 0.06;
+    if (still) {
+      // bloom centre glides after the finger (smooths jitter, follows slow drift)
+      if (!p.anchor) p.anchor = lastPt;
+      const k = Math.min(1, dt * 2);
+      p.anchor = [p.anchor[0] + (lastPt[0] - p.anchor[0]) * k, p.anchor[1] + (lastPt[1] - p.anchor[1]) * k];
+      p.dwell += dt;
+    }
+    else { p.anchor = null; p.dwell = Math.max(0, p.dwell - dt * 8); }
+    // Brush size:
+    //  speed   - slow strokes are fat, quick flicks become fine threads
+    //  contact - fingertip vs. flat finger pad (where the device reports it)
+    //  bloom   - hold still and the paint soaks outward like ink in wet paper
+    const base = BRUSH * Math.min(1, asp);
+    // ~1.4 at rest, 0.7 at a gentle drag, 0.35 for a quick swipe, 0.2 for a flick
+    const speedF = 0.1 + 1.3 / (1 + (still ? 0 : p.speed) * 2.5);
+    p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
+    const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
+    p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
+    const target = Math.min(0.32, base * p.pressure * p.contact * speedF * p.bloom);
+    p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * 10);
+    // Color drifts through the spectrum as you paint.
+    p.hue = (p.hue + dt * 0.02 + dist * 0.06) % 1;
+    p.color = hsv(p.hue, p.sat, p.val);
+
+    const u = splat.u;
+    gl.uniform1f(u.r, p.r);
+    gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
+    gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(p.bloom, -0.9));
+    gl.uniform1f(u.seed, p.seed);
+    gl.uniform1f(u.wash, (p.bloom - 1) / (BLOOM_MAX - 1));
+    gl.uniform1f(u.time, time);
+    // Resting finger: paint one steady dab at the settled point (no jitter).
+    const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : pts;
+    for (let i = 1; i < segs.length; i++) {
+      gl.uniform1f(u.startCap, p.capped ? 0 : 1);
+      p.capped = true;
+      gl.uniform2f(u.a, segs[i - 1][0], segs[i - 1][1]);
+      gl.uniform2f(u.b, segs[i][0], segs[i][1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    p.x = lastPt[0]; p.y = lastPt[1];
+    p.queue = [lastPt];
+  }
+
+  const ptrBuf = new Float32Array(MAXP * 4);
+  const colBuf = new Float32Array(MAXP * 3);
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 1 / 20));
+    last = now;
+    time += dt;
+
+    // Vanishing point wanders slowly.
+    const cx = 0.5 + 0.07 * Math.sin(time * 0.071) + 0.03 * Math.sin(time * 0.23);
+    const cy = 0.5 + 0.06 * Math.sin(time * 0.053 + 1.3) + 0.03 * Math.cos(time * 0.19);
+
+    runFeedback(A, B, dt, FLOW, cx, cy);
+
+    // Paint into B.
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(splat.p);
+    gl.uniform2f(splat.u.res, B.w, B.h);
+    gl.uniform1f(splat.u.storeScale, FMT.storeScale);
+    for (const p of pointers.values()) {
+      if (p.down) drawStroke(p, dt);
+      else { p.frameDist = 0; p.speed *= Math.exp(-dt * 6); }
+    }
+    gl.disable(gl.BLEND);
+    [A, B] = [B, A];
+
+    // Display.
+    let np = 0;
+    for (const [id, p] of pointers) {
+      p.glow += ((p.down ? 1 : 0) - p.glow) * Math.min(1, dt * (p.down ? 10 : 3));
+      if (!p.down && p.glow < 0.01) { pointers.delete(id); continue; }
+      if (np >= MAXP) continue;
+      ptrBuf.set([p.x, p.y, Math.min(p.r || 0.03, 0.07), p.glow], np * 4);
+      colBuf.set(p.color, np * 3);
+      np++;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(display.p);
+    const u = display.u;
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, A.tex);
+    gl.uniform1i(u.sim, 0);
+    gl.uniform2f(u.res, canvas.width, canvas.height);
+    gl.uniform1f(u.time, time);
+    gl.uniform1f(u.storeScale, FMT.storeScale);
+    gl.uniform4fv(u.ptr, ptrBuf);
+    gl.uniform3fv(u.pcol, colBuf);
+    gl.uniform1i(u.np, np);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    Sound.update(pointers.values());
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener('resize', resize);
+  if (window.visualViewport) visualViewport.addEventListener('resize', resize);
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas);
+  resize();
+  requestAnimationFrame(frame);
+})();
