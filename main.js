@@ -24,6 +24,8 @@
   const MAX_SIM_PIXELS = 1.6e6;
   // Brush size = BRUSH * speed factor * finger contact factor * bloom.
   const BRUSH = 0.034;       // base radius, as a fraction of the screen's short side
+  const TAP_SIZE = 0.45;     // a new touch starts at this fraction of the resting size...
+  const SETTLE_TIME = 0.3;   // ...and swells to full resting size over this many seconds held still
   const BLOOM_DELAY = 0.35;  // seconds of holding still before paint starts to spread
   const BLOOM_TIME = 3.2;    // seconds to reach full bloom
   const BLOOM_MAX = 3.4;     // full bloom radius multiplier
@@ -320,7 +322,7 @@
       hue, sat, val, color: hsv(hue, sat, val),
       r: 0, speed: 0, frameDist: 0, noteDist: 0, lastNote: 0,
       pen: e.pointerType === 'pen', pressure: 1, seed: Math.random() * 100,
-      contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [], anchor: null,
+      contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [[time, x, y]], anchor: null, age: 0, restFrom: TAP_SIZE, sizeF: TAP_SIZE,
     };
     pointers.set(e.pointerId, p);
     Sound.touch(x, p.color, hue, sat);
@@ -442,7 +444,12 @@
       dist += Math.hypot(dx, dy);
     }
     p.frameDist = dist;
-    p.speed += (dist / Math.max(dt, 1e-3) - p.speed) * Math.min(1, dt * 12);
+    // Speed is smoothed, but at the start of a stroke it rises quickly so a
+    // fast swipe is thin from its first frame instead of starting as a blob.
+    p.age += dt;
+    const inst = dist / Math.max(dt, 1e-3);
+    const rise = (p.age < 0.2 && inst > p.speed) ? 30 : 12;
+    p.speed += (inst - p.speed) * Math.min(1, dt * rise);
     // Stillness = little *net* movement over the last ~0.3 s. A resting
     // finger jitters back and forth (high speed, no net travel); even a slow
     // deliberate drag has clear net travel.
@@ -454,7 +461,8 @@
     const still = net < 0.06;
     if (still) {
       // bloom centre glides after the finger (smooths jitter, follows slow drift)
-      if (!p.anchor) p.anchor = lastPt;
+      // On stopping, swell from the current size (no pinch when a drag pauses).
+      if (!p.anchor) { p.anchor = lastPt; p.restFrom = Math.max(TAP_SIZE, p.sizeF); }
       const k = Math.min(1, dt * 2);
       p.anchor = [p.anchor[0] + (lastPt[0] - p.anchor[0]) * k, p.anchor[1] + (lastPt[1] - p.anchor[1]) * k];
       p.dwell += dt;
@@ -466,12 +474,17 @@
     //  bloom   - hold still and the paint soaks outward like ink in wet paper
     const base = BRUSH * Math.min(1, asp);
     // ~1.4 at rest, 0.7 at a gentle drag, 0.35 for a quick swipe, 0.2 for a flick
-    const speedF = 0.1 + 1.3 / (1 + (still ? 0 : p.speed) * 2.5);
+    // A still finger starts small and swells to the full resting size, so a
+    // quick tap leaves a modest dot rather than a wide one.
+    const settle = Math.min(1, p.dwell / SETTLE_TIME);
+    p.sizeF = still ? p.restFrom + (1 - p.restFrom) * settle * (2 - settle) : 1 / (1 + p.speed * 2.5);
+    const speedF = 0.1 + 1.3 * p.sizeF;
     p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
     const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
     p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
     const target = Math.min(0.32, base * p.pressure * p.contact * speedF * p.bloom);
-    p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * 10);
+    const kr = (p.age < 0.25 && target < p.r) ? 25 : 10; // early flicks thin out fast
+    p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * kr);
     // Color drifts through the spectrum as you paint.
     p.hue = (p.hue + dt * 0.02 + dist * 0.06) % 1;
     p.color = hsv(p.hue, p.sat, p.val);

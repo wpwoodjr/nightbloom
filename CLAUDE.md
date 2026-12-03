@@ -41,6 +41,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 `BRUSH × speedF × contact × bloom`:
 
 - **speedF**: `0.1 + 1.3 / (1 + 2.5·speed)`. Slow strokes are fat, flicks are thin.
+- **Touch start**: a new touch begins at `TAP_SIZE` (0.45) of the resting size and swells to full over `SETTLE_TIME` (0.3 s) of holding still, so quick taps leave small dots. When a moving stroke stops, it swells from its current size instead (no pinch). For the first 0.2–0.25 s of a stroke, speed rises and the radius shrinks faster, so fast swipes are thin from the start. The stillness history is seeded at `pointerdown`; otherwise every touch's first frame counted as still and got the fattest brush.
 - **contact**: `PointerEvent` width/height compared with a typical size learned from recent touches (clamped 0.5–2). Devices that report a constant size are unaffected.
 - **Bloom**: holding still spreads the dab (`BLOOM_*`). "Still" means **net** movement over the last 0.3 s, not instantaneous speed, because a resting finger jitters constantly. The bloom center (`p.anchor`) glides after the finger.
   - The bloom outline is defined in the dab's own frame (lobes and frills by direction around the center, distance relative to the radius), so it grows smoothly instead of averaging into a disc.
