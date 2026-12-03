@@ -131,14 +131,19 @@ const Sound = (() => {
   // On a touch: resume the context. A touch's pointerdown doesn't count as a
   // user gesture on Android, so this can fail then; main.js calls it again on
   // pointerup, and anything scheduled in between plays as soon as it resumes.
-  function start() {
-    // Safari (iOS 17+): play as media, so Silent mode doesn't mute it. (By
-    // default Web Audio there is "ambient": muted by the silent switch.) This
-    // pauses other apps' audio while Nightbloom plays. Set on the first touch,
-    // not at load, so merely opening the page doesn't interrupt anything.
+  // iPhone/iPad (Safari's Audio Session API): play as media, so Silent mode
+  // doesn't mute it. (Safari's default for Web Audio is "ambient", which the
+  // silent switch mutes.) Switching stops the user's own music, so only when
+  // our sound is about to play: on a touch or unmute, never at load or while
+  // muted.
+  function usePlayback() {
     if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
       try { navigator.audioSession.type = 'playback'; } catch (_) {}
     }
+  }
+
+  function start() {
+    if (!muted) usePlayback();
     build();
     if (!ctx) return;
     if (ctx.state === 'suspended' && !muted) ctx.resume();
@@ -339,7 +344,7 @@ const Sound = (() => {
     if (ctx) {
       master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 0.4);
       if (muted) sleepTimer = setTimeout(() => { if (muted) ctx.suspend(); }, 2000);
-      else if (started && !document.hidden) { ctx.resume(); lastActive = ctx.currentTime; } // (the button is a gesture)
+      else if (started && !document.hidden) { usePlayback(); ctx.resume(); lastActive = ctx.currentTime; } // (the button is a gesture)
     }
     return muted;
   }

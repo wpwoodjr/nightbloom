@@ -422,8 +422,10 @@
 
   muteBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    Sound.start();
+    // Toggle first: muting as the very first action shouldn't start sound (or,
+    // on an iPhone, stop the user's music by switching to playback).
     muteBtn.classList.toggle('muted', Sound.toggleMute());
+    Sound.start();
   });
   // Fullscreen toggle (upper right). Works with the standard API or Safari's
   // webkit-prefixed one (older iPads). Shown only where the page can switch
