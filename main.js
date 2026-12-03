@@ -358,16 +358,20 @@
   const root = document.documentElement;
   const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
   const canFS = !!(root.requestFullscreen || root.webkitRequestFullscreen);
-  // Note: Chrome also reports display-mode: fullscreen while *we* are in
-  // fullscreen via the button, so only hide when no element is fullscreen.
+  // display-mode can't be trusted on its own: Chrome reports "fullscreen" while
+  // *we* are fullscreen via the button, and an installed app on ChromeOS reports
+  // it even in a normal window. So only hide the button when no element is
+  // fullscreen AND the app's window really covers the whole screen.
   const appFS = window.matchMedia('(display-mode: fullscreen)');
+  const coversScreen = () => innerWidth >= screen.width - 4 && innerHeight >= screen.height - 4;
   const updateFSButton = () => {
-    const hide = !canFS || (appFS.matches && !fsElement());
+    const hide = !canFS || (!fsElement() && appFS.matches && coversScreen());
     fsBtn.style.display = hide ? 'none' : '';
     muteBtn.style.right = hide ? 'max(14px, env(safe-area-inset-right))' : '';
   };
   updateFSButton();
   if (appFS.addEventListener) appFS.addEventListener('change', updateFSButton);
+  window.addEventListener('resize', updateFSButton);
   fsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     Sound.start();
