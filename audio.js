@@ -67,8 +67,10 @@ const Sound = (() => {
     master.connect(comp).connect(ctx.destination);
 
     // Long, dark reverb.
+    // Its 6 s impulse is slow to build, so do that just after the first touch's
+    // tone has started rather than before it (the tone is heard dry at first).
     const reverb = ctx.createConvolver();
-    reverb.buffer = impulse(6, 3);
+    setTimeout(() => { reverb.buffer = impulse(6, 3); }, 250);
     const rvTone = ctx.createBiquadFilter(); rvTone.type = 'lowpass'; rvTone.frequency.value = 4000;
     const rvOut = ctx.createGain(); rvOut.gain.value = 0.8;
     reverbIn = ctx.createGain();
