@@ -419,6 +419,13 @@
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+  // Safari (iPad, iPhone) ignores user-scalable=no and treats two-finger
+  // painting as a pinch-zoom; its own gesture events can still be cancelled.
+  // (iPadOS four- and five-finger multitasking gestures belong to the system:
+  // no web page can block those.)
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  }
 
   muteBtn.addEventListener('click', (e) => {
     e.stopPropagation();
