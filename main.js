@@ -34,6 +34,12 @@
   const BLOOM_DELAY = 0.35;  // seconds of holding still before paint starts to spread
   const BLOOM_TIME = 3.2;    // seconds to reach full bloom
   const BLOOM_MAX = 3.4;     // full bloom radius multiplier
+  // A finger counts as still below STILL_ENTER (net movement, screen heights
+  // per second) and stays still until it passes STILL_EXIT. A resting finger
+  // creeps and rolls a little: with one threshold (0.06) it could stay
+  // "moving", or flicker, and paint a hard blob instead of blooming.
+  const STILL_ENTER = 0.09;
+  const STILL_EXIT = 0.2;
 
   // ---- shaders -------------------------------------------------------------
   const NOISE = `
@@ -579,13 +585,14 @@
     p.speed += (inst - p.speed) * Math.min(1, dt * rise);
     // Stillness = little *net* movement over the last ~0.3 s. A resting
     // finger jitters back and forth (high speed, no net travel); even a slow
-    // deliberate drag has clear net travel.
+    // deliberate drag has clear net travel. Once still, it takes a clear move
+    // to leave (STILL_EXIT), so a creeping finger keeps blooming.
     const lastPt = pts[pts.length - 1];
     p.hist.push([time, lastPt[0], lastPt[1]]);
     while (p.hist.length > 2 && time - p.hist[1][0] > 0.3) p.hist.shift();
     const h0 = p.hist[0], span = time - h0[0];
     const net = Math.hypot((lastPt[0] - h0[1]) * asp, lastPt[1] - h0[2]) / Math.max(span, 0.1);
-    const still = net < 0.06;
+    const still = net < (p.anchor ? STILL_EXIT : STILL_ENTER);
     if (still) {
       // bloom centre glides after the finger (smooths jitter, follows slow drift)
       // On stopping, swell from the current size (no pinch when a drag pauses).
