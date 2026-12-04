@@ -654,12 +654,13 @@
     p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
     const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
     p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
-    // Moving off a bloom, the brush tapers from the bloom's width to its own
-    // (p.carry: how much wider than plain), mostly by distance. Its brightness
-    // follows the width, as in the bloom itself.
+    // Moving off a bloom, the brush tapers from the bright core's size (the
+    // finger's resting size) to its own (p.carry: how much wider than plain),
+    // mostly by distance, as a strand flowing out of the core. Starting from the
+    // whole bloom's width burst out as a puff when the finger sped up quickly.
     const plain = base * p.pressure * p.contact * speedF;
     if (still) p.carry = p.bloom;
-    else if (p.wasStill) p.carry = Math.max(1, p.r / plain); // (exactly the size it had)
+    else if (p.wasStill) p.carry = Math.max(1, Math.min(p.r, base * p.pressure * p.contact * 1.4) / plain);
     else p.carry = 1 + ((p.carry || 1) - 1) * Math.exp(-dist / TAPER_DIST - dt * 3);
     const bloom = p.carry, washed = Math.min(BLOOM_MAX, bloom);
     const target = Math.min(0.32, plain * bloom);
