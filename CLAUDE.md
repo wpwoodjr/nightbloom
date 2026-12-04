@@ -33,6 +33,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
   - Round overlapping caps caused **beads** (double paint at every joint).
   - Hard flat cuts caused **combing**: the painting shifts each frame, so the seams no longer lined up.
   - Pure one-coverage weighting made moving strokes **far dimmer** than holding still.
+- A segment shades by distance across the stroke only when it's long enough (`L` over 0.12 of the brush radius; blended down to 0.03). Shorter ones shade by distance from the segment (a capsule), i.e. from the brush. A finger stopping, before it counts as held, draws tiny segments in jittery directions, and shaded across them they filled a hard-edged disc nearly twice the brush's size (the owner's screenshot: a big circle where a stroke stopped). The chord weighting stays across.
 - Weights above 1 go through `aw = 1 − (1 − a)^w`, scaling RGB to match, so the blend (`ONE, ONE_MINUS_SRC_ALPHA`) stays valid.
 - Every color term must carry some alpha. Otherwise repeated painting in one spot piles up light without limit (blooms went white).
 

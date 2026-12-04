@@ -212,6 +212,14 @@
         } else {
           w = (clamp(.5 + s/(2.*hw), 0., 1.) - fadeOut) * max(1., 2.*hw/L);
         }
+        // Shade by distance across the stroke only when the segment is long
+        // enough to be a stroke. A nearly still brush (a finger stopping, before
+        // it counts as held) draws tiny segments in jittery directions, and
+        // shaded across them each filled a hard-edged disc nearly twice the
+        // brush's size. Shade those by distance from the segment instead (from
+        // the brush, like the held dab). (The chord above stays across.)
+        float dc = s < 0. ? length(rel) : (s > L ? length(rel - ba) : d);
+        d = mix(dc, d, smoothstep(.03, .12, L/max(rA, rB)));
       }
       if (d > R || w <= 0.) discard;
       // ragged watercolor edge
