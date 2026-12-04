@@ -39,11 +39,11 @@
   // creeps and rolls a little: with one threshold (0.06) it could stay
   // "moving", or flicker, and paint a hard blob instead of blooming.
   const STILL_ENTER = 0.09;
-  const STILL_EXIT = 0.2;
+  const STILL_EXIT = 0.3;
   // A finger moving off a bloom tapers from the bloom's width to its own over
   // about this distance (screen heights), and over about 1/3 s.
   const TAPER_DIST = 0.1;
-  const CALM_BELOW = 0.03;   // net movement (screen heights/s) of a resting finger: full bloom
+  const CALM_BELOW = 0.08;   // net movement (screen heights/s) up to which a gliding finger still blooms fully
   // Flick: lift the finger while it's moving fast, and the light flies on as
   // a shooting star that sheds sparks, bounces off the screen's edges, and
   // slows, curls and fades.
@@ -655,13 +655,14 @@
     p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
     const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
     p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
-    // Full bloom only under a resting finger (net movement below about
-    // CALM_BELOW, jitter). A finger gliding slowly blooms less the faster it
-    // goes, down to none where it turns into a strand. Otherwise a slow glide
-    // grew to full size and left a big splash, like an explosion, where the
-    // finger sped up.
-    const calm = still ? Math.pow(Math.min(1, Math.max(0, (STILL_EXIT - net) / (STILL_EXIT - CALM_BELOW))), 2) : 0;
-    p.calm = p.calm === undefined ? calm : p.calm + (calm - p.calm) * Math.min(1, dt * 6);
+    // Full bloom up to a slow glide (CALM_BELOW); gliding faster, it blooms
+    // less, gently, down to none where the finger turns into a strand. Without
+    // this a glide grew to full size and left a big splash, like an explosion,
+    // where the finger sped up. It shrinks slowly (~0.5 s) and regrows a bit faster.
+    const ce = Math.min(1, Math.max(0, (STILL_EXIT - net) / (STILL_EXIT - CALM_BELOW)));
+    const calm = still ? ce * ce * (3 - 2 * ce) : 0;
+    if (p.calm === undefined) p.calm = calm;
+    p.calm += (calm - p.calm) * Math.min(1, dt * (calm < p.calm ? 2 : 3));
     p.bloom = 1 + (p.bloom - 1) * p.calm;
     // Moving off a bloom, the brush tapers from the bright core's size (the
     // finger's resting size) to its own (p.carry: how much wider than plain),
