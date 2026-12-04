@@ -42,7 +42,7 @@
   const STILL_EXIT = 0.3;
   // A finger moving off a bloom tapers from the bloom's width to its own over
   // about this distance (screen heights), and over about 1/3 s.
-  const TAPER_DIST = 0.1;
+  const TAPER_DIST = 0.15;
   const CALM_BELOW = 0.08;   // net movement (screen heights/s) up to which a gliding finger still blooms fully
   // Flick: lift the finger while it's moving fast, and the light flies on as
   // a shooting star that sheds sparks, bounces off the screen's edges, and
@@ -172,7 +172,8 @@
     precision highp float;
     in vec2 uv; out vec4 o;
     uniform vec2 res, a, b;
-    uniform float r, strength, seed, storeScale, startCap, wash, time;
+    // rA, washA: the brush at the segment's start (a); rB, washB: at its end (b)
+    uniform float rA, rB, strength, seed, storeScale, startCap, washA, washB, time;
     uniform vec3 color;
     ${NOISE}
     void main(){
@@ -185,7 +186,8 @@
       // segments add up to one smooth stroke with no beads or seams, even when
       // the painting shifts a little between frames.
       float L = length(ba);
-      float R = r*1.9;
+      float r = rB, wash = washB;
+      float R = max(rA, rB)*1.9;
       float d, w = 1.;
       if (L < 1e-6) {
         d = length(p - pa);                    // finger held still: a dot
@@ -193,6 +195,13 @@
         vec2 dir = ba/L, rel = p - pa;
         float s = dot(rel, dir);
         d = abs(dir.x*rel.y - dir.y*rel.x);
+        // The brush's size and wash blend along the segment (continued past its
+        // ends), so overlapping segments agree on them at every point. With one
+        // size per segment, a brush changing size quickly (tapering off a
+        // bloom) drew each segment's rim at a different width: lace and streaks.
+        float f = clamp(s/L, -1., 2.);
+        r = max(mix(rA, rB, f), .5*min(rA, rB));
+        wash = clamp(mix(washA, washB, f), 0., 1.);
         float hw = max(sqrt(max(R*R - d*d, 0.)), 1e-4); // half chord
         float fadeOut = clamp(.5 + (s - L)/(2.*hw), 0., 1.);
         if (startCap > .5) {
@@ -217,16 +226,10 @@
         dn = d / max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
         dn += (fbm(rel/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
       } else {
-        // (Calmer while it still carries a bloom's wash: the noise is scaled by
-        // r, so as a tapering brush shrank, its edge landed somewhere new each
-        // frame and turned to lace.)
-        dn = d + (fbm(p*(5./r)*.35 + seed) - .5)*r*.8*(1. - .85*wash);
+        dn = d + (fbm(p*(5./r)*.35 + seed) - .5)*r*.8*(1. - .6*wash);
       }
       float body = 1. - smoothstep(r*.5, r, dn);
       float edge = smoothstep(r*(.45 + .35*wash), r*.9, dn) * (1. - smoothstep(r*.9, r*1.05, dn));
-      // (A moving brush still carrying a bloom's wash: no pooled rim. Its width
-      // changes every frame, and the rims of overlapping segments stacked into streaks.)
-      if (L >= 1e-6) edge *= 1. - wash;
       // pigment granulation
       float gran = .45 + .55*fbm(p*70. + seed*3.1) * (.6 + .4*vnoise(p*190.));
       float core = exp(-pow(d/(r/(1. + ${(BLOOM_MAX - 1).toFixed(3)}*wash)*.33), 2.)); // finger-sized
@@ -640,7 +643,7 @@
       // bloom centre glides after the finger (smooths jitter, follows slow drift)
       // On stopping, swell from the current size (no pinch when a drag pauses).
       if (!p.anchor) { p.anchor = lastPt; p.restFrom = Math.max(TAP_SIZE, p.sizeF); }
-      const k = Math.min(1, dt * 2);
+      const k = Math.min(1, dt * (2 + 25 * net)); // (keeps up with a gliding finger)
       p.anchor = [p.anchor[0] + (lastPt[0] - p.anchor[0]) * k, p.anchor[1] + (lastPt[1] - p.anchor[1]) * k];
       p.dwell += dt;
     }
@@ -670,15 +673,14 @@
     p.bloom = 1 + (p.bloom - 1) * p.calm;
     // Moving off a bloom, the brush tapers smoothly into a plain strand, mostly
     // by distance: its width (p.carry: how much wider than plain, starting from
-    // the width it had, at most twice the finger's resting size; the whole
-    // bloom's width burst out as a puff on a quick speed-up), and its look
-    // (p.look: the bloom's pale wash with a bright rim, and its dimmer
-    // brightness). Switching the look at once turned a gliding bloom's "tube"
-    // into a solid line in one step.
+    // the width it had) and its look (p.look: the bloom's pale wash with a
+    // bright rim, and its dimmer brightness). The tube's walls carry on and
+    // narrow into the line. (Switching the look at once turned a gliding
+    // bloom's "tube" into a solid line in one step.)
     const plain = base * p.pressure * p.contact * speedF;
     const taper = Math.exp(-dist / TAPER_DIST - dt * 3);
     if (still) p.carry = p.look = p.bloom;
-    else if (p.wasStill) p.carry = Math.max(1, Math.min(p.r, base * p.pressure * p.contact * 2.8) / plain);
+    else if (p.wasStill) p.carry = Math.max(1, p.r / plain);
     else { p.carry = 1 + ((p.carry || 1) - 1) * taper; p.look = 1 + ((p.look || 1) - 1) * taper; }
     const bloom = p.carry, washed = Math.min(BLOOM_MAX, still ? p.bloom : (p.look || 1));
     const target = Math.min(0.32, plain * bloom);
@@ -691,21 +693,30 @@
     p.color = hsv(p.hue, p.sat, p.val);
 
     const u = splat.u;
-    gl.uniform1f(u.r, p.r);
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(washed, -0.9));
     gl.uniform1f(u.seed, p.seed);
-    gl.uniform1f(u.wash, (washed - 1) / (BLOOM_MAX - 1));
+    const washNow = (washed - 1) / (BLOOM_MAX - 1);
+    const rPrev = p.rPrev === undefined ? p.r : p.rPrev, wPrev = p.washPrev === undefined ? washNow : p.washPrev;
     gl.uniform1f(u.time, time);
     // Resting finger: paint one steady dab at the settled point (no jitter).
-    const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : pts;
+    // Leaving a bloom, the stroke starts from where the bloom was painted.
+    const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : (p.lastAnchor ? [p.lastAnchor, ...pts.slice(1)] : pts);
+    p.lastAnchor = (still && p.dwell > 0.12) ? p.anchor : null;
     for (let i = 1; i < segs.length; i++) {
+      // (size and wash blend from last frame's to this frame's along the path)
+      const f0 = (i - 1) / (segs.length - 1), f1 = i / (segs.length - 1);
+      gl.uniform1f(u.rA, rPrev + (p.r - rPrev) * f0);
+      gl.uniform1f(u.rB, rPrev + (p.r - rPrev) * f1);
+      gl.uniform1f(u.washA, wPrev + (washNow - wPrev) * f0);
+      gl.uniform1f(u.washB, wPrev + (washNow - wPrev) * f1);
       gl.uniform1f(u.startCap, p.capped ? 0 : 1);
       p.capped = true;
       gl.uniform2f(u.a, segs[i - 1][0], segs[i - 1][1]);
       gl.uniform2f(u.b, segs[i][0], segs[i][1]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+    p.rPrev = p.r; p.washPrev = washNow;
     p.x = lastPt[0]; p.y = lastPt[1];
     p.queue = [lastPt];
   }
@@ -744,11 +755,11 @@
     s.color = hsv(s.hue, s.sat, s.val);
     s.r = s.r0 * (0.35 + 0.65 * f) * (1 + 0.3 * Math.sin(s.age * 31 + s.seed)); // (twinkles)
     const u = splat.u;
-    gl.uniform1f(u.r, s.r);
+    gl.uniform1f(u.rA, s.r); gl.uniform1f(u.rB, s.r);
     gl.uniform3f(u.color, s.color[0], s.color[1], s.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * f);
     gl.uniform1f(u.seed, s.seed);
-    gl.uniform1f(u.wash, 0);
+    gl.uniform1f(u.washA, 0); gl.uniform1f(u.washB, 0);
     gl.uniform1f(u.time, time);
     gl.uniform1f(u.startCap, 0);
     for (let i = 1; i < s.pts.length; i++) {
