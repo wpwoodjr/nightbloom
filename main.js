@@ -188,19 +188,21 @@
       float L = length(ba);
       float r = rB, wash = washB;
       float R = max(rA, rB)*1.9;
-      float d, w = 1.;
+      float d, s = 0., w = 1.;
       if (L < 1e-6) {
         d = length(p - pa);                    // finger held still: a dot
       } else {
         vec2 dir = ba/L, rel = p - pa;
-        float s = dot(rel, dir);
+        s = dot(rel, dir);
         d = abs(dir.x*rel.y - dir.y*rel.x);
-        // The brush's size and wash blend along the segment (continued past its
-        // ends), so overlapping segments agree on them at every point. With one
-        // size per segment, a brush changing size quickly (tapering off a
-        // bloom) drew each segment's rim at a different width: lace and streaks.
-        float f = clamp(s/L, -1., 2.);
-        r = max(mix(rA, rB, f), .5*min(rA, rB));
+        // The brush's size and wash blend along the segment (held at the end
+        // values past its ends), so overlapping segments agree on them at
+        // every point. With one size per segment, a brush changing size
+        // quickly (tapering off a bloom) drew each segment's rim at a different
+        // width: lace and streaks. (Extrapolating past the ends grew r beyond
+        // R on one side, and the cut at R left straight-edged blocks.)
+        float f = clamp(s/L, 0., 1.);
+        r = mix(rA, rB, f);
         wash = clamp(mix(washA, washB, f), 0., 1.);
         float hw = max(sqrt(max(R*R - d*d, 0.)), 1e-4); // half chord
         float fadeOut = clamp(.5 + (s - L)/(2.*hw), 0., 1.);
@@ -226,7 +228,26 @@
         dn = d / max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
         dn += (fbm(rel/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
       } else {
-        dn = d + (fbm(p*(5./r)*.35 + seed) - .5)*r*.8*(1. - .6*wash);
+        // Ragged edge: noise at a scale set by the brush size. The size varies
+        // from pixel to pixel here, so blend two fixed scales by it (one
+        // noise scale per pixel drew blocky seams wherever the brush was
+        // changing size, e.g. tapering off a bloom).
+        float lv = log2(1.75/r), k0 = floor(lv);
+        float n = mix(fbm(p*exp2(k0) + seed), fbm(p*exp2(k0 + 1.) + seed + 3.7), lv - k0);
+        float dLine = d + (n - .5)*r*.8*(1. - .6*wash);
+        // A washed brush (tapering off a bloom) is shaped like the bloom
+        // instead: outline and noise around the brush (at the segment's end),
+        // so they move with it and average into the bloom's smooth walls.
+        // With the line's fixed noise at bloom size, the tube's walls broke
+        // into froth and the line came out of it.
+        vec2 rb = p - b*asp; float db = length(rb); vec2 cs = rb / max(db, 1e-6);
+        float lobes = fbm(cs*.9 + seed) - .5;
+        float frill = fbm(cs*3. + seed*1.7 + vec2(d/r*1.4)) - .5;
+        // (round ahead of the brush, like the bloom; across the stroke the
+        // distance is d, which left a flat front on a wide brush)
+        float dBloom = (s > L ? db : d) / max(.35, 1. + (lobes*1.3 + frill*.25)*wash)
+                     + (fbm(rb/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
+        dn = mix(dLine, dBloom, smoothstep(0., .35, wash));
       }
       float body = 1. - smoothstep(r*.5, r, dn);
       float edge = smoothstep(r*(.45 + .35*wash), r*.9, dn) * (1. - smoothstep(r*.9, r*1.05, dn));
