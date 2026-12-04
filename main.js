@@ -47,6 +47,7 @@
   const TAPER_DIST = 0.45;
   const TAPER_PACE = 0.2;
   const CALM_BELOW = 0.08;   // net movement (screen heights/s) up to which a gliding finger still blooms fully
+  const SUBSTAMPS = 12;     // max bloom stamps per segment when a bloom-like brush moves fast (smooths per-frame rims)
   // Flick: lift the finger while it's moving fast, and the light flies on as
   // a shooting star that sheds sparks, bounces off the screen's edges, and
   // slows, curls and fades.
@@ -57,7 +58,13 @@
 
   // ---- shaders -------------------------------------------------------------
   const NOISE = `
-    float hash(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+    // The input is wrapped to small whole numbers first. With large inputs
+    // (a stroke's seed plus the finer octaves reach the thousands), the GPU
+    // computed a cell corner shared by two cells slightly differently from
+    // each side (e.g. (i+1)*k folded into i*k + k), and this hash turns any
+    // tiny difference into a different value: the noise jumped at cell
+    // borders, drawing straight seams and blocky steps across blooms.
+    float hash(vec2 p){ p = mod(p, 256.); p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
     float vnoise(vec2 p){
       vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.-2.*f);
       return mix(mix(hash(i), hash(i+vec2(1,0)), u.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x), u.y);
@@ -177,6 +184,7 @@
     uniform vec2 res, a, b, dirS; // dirS: the brush's smoothed direction of travel
     // rA, washA: the brush at the segment's start (a); rB, washB: at its end (b)
     uniform float rA, rB, strength, seed, storeScale, startCap, washA, washB, time;
+    uniform float rPlain; // a plain stroke's radius at this speed (no bloom)
     uniform vec3 color;
     ${NOISE}
     void main(){
@@ -191,7 +199,8 @@
       float L = length(ba);
       float r = rB, wash = washB;
       float R = max(rA, rB)*1.9;
-      float d, s = 0., w = 1.;
+      float d, s = 0., w = 1., dCore = -1., bloomShape = 0.;
+      float dLine, inv = 1., nz = 0.; int nSub = 1; // bloom stamps (below)
       if (L < 1e-6) {
         d = length(p - pa);                    // finger held still: a dot
       } else {
@@ -229,7 +238,26 @@
         // brush's size. Shade those by distance from the segment instead (from
         // the brush, like the held dab). (The chord above stays across.)
         float dc = s < 0. ? length(rel) : (s > L ? length(rel - ba) : d);
+        float dPerp = d;
         d = mix(dc, d, smoothstep(.03, .12, L/max(rA, rB)));
+        // Bloom-like: has the bloom's look, or is clearly wider than a plain
+        // stroke at this speed (tapering off a bloom)
+        bloomShape = max(smoothstep(0., .35, wash), smoothstep(1.3, 2.2, r/max(rPlain, 1e-4)));
+        // A bloom-like brush shades by distance from the segment (like the
+        // glide it continues), not across the stroke: each segment's paint
+        // fades in up to ~2 radii behind its start, and at bloom size that
+        // tail, shaded as if the brush had swept there, smeared a blob back
+        // over the bloom, opposite to the finger (the owner's recording).
+        d = mix(d, dc, bloomShape);
+        // A bloom-like brush's white core is much narrower than the brush, so
+        // shaded across the stroke it reached ~2 brush radii ahead of the
+        // slow, wide brush: a white streak shooting out of a bloom as its
+        // glide turned into a stroke (seen replaying the owner's recording).
+        // Its core stays around the segment until segments are long enough
+        // to join it into a line (many overlapping segments, no beads).
+        // (Plain strokes keep their core line: done for them too, slow
+        // strokes lost much of it.)
+        dCore = mix(d, mix(dc, dPerp, smoothstep(.15, .6, L/R)), bloomShape);
       }
       if (d > R || w <= 0.) discard;
       // ragged watercolor edge
@@ -252,27 +280,59 @@
         // changing size, e.g. tapering off a bloom).
         float lv = log2(1.75/r), k0 = floor(lv);
         float n = mix(fbm(p*exp2(k0) + seed), fbm(p*exp2(k0 + 1.) + seed + 3.7), lv - k0);
-        float dLine = d + (n - .5)*r*.8*(1. - .6*wash);
+        dLine = d + (n - .5)*r*.8*(1. - .6*wash);
         // A washed brush (tapering off a bloom) is shaped like the bloom
         // instead: outline and noise around the brush (at the segment's end),
         // so they move with it and average into the bloom's smooth walls.
         // With the line's fixed noise at bloom size, the tube's walls broke
         // into froth and the line came out of it.
         vec2 rb = p - b*asp; float db = length(rb); vec2 cs = rb / max(db, 1e-6);
-        float lobes = fbm(cs*.9 + seed) - .5;
-        float frill = fbm(cs*3. + seed*1.7 + vec2(d/r*1.4)) - .5;
+        // The outline moves with the brush, so moving a good part of its size
+        // each frame it stamps a new outline every frame and they pile up
+        // into froth: calm it down the faster the brush moves for its size
+        // (a slow glide keeps the bloom's crisp edge).
+        float calmEdge = 1. - .75*smoothstep(.03, .15, L/max(rA, rB));
+        float lobes = (fbm(cs*.9 + seed) - .5)*calmEdge;
+        float frill = (fbm(cs*3. + seed*1.7 + vec2(d/r*1.4)) - .5)*calmEdge;
         // (round ahead of the brush, like the bloom; across the stroke the
         // distance is d, which left a flat front on a wide brush)
-        float dBloom = (s > L ? db : d) / max(.35, 1. + (lobes*1.3 + frill*.25)*wash)
-                     + (fbm(rb/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
-        dn = mix(dLine, dBloom, smoothstep(0., .35, wash));
+        inv = 1./max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
+        nz = (fbm(rb/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash)*calmEdge;
+        float dBloom = (s > L ? db : d)*inv + nz;
+        // Moving far for its size in one frame, a bloom-like brush is drawn
+        // as several bloom stamps along the segment (below). As one capsule
+        // per frame, each frame's round rim showed: rings across the tube
+        // when pulling away from a bloom quickly.
+        if (bloomShape > .01)
+          nSub = int(clamp(ceil(length(b*asp - pa)/(.05*max(rA, rB))), 1., float(${SUBSTAMPS})));
+        // Bloom-shaped while it has the bloom's look or is clearly wider than
+        // a plain stroke; the line's edge only as it narrows to a line. (By
+        // the look alone, a finger that slowed while tapering, so the brush
+        // swelled again, got the line's big ragged edge at bloom size: froth.)
+        dn = mix(dLine, dBloom, bloomShape);
       }
       float body = 1. - smoothstep(r*.5, r, dn);
       float edge = smoothstep(r*(.45 + .35*wash), r*.9, dn) * (1. - smoothstep(r*.9, r*1.05, dn));
+      float halo = exp(-pow(dn/(r*1.3), 2.)) * .12 * (1. - .7*wash);
+      if (nSub > 1) {
+        // Average the shading of nSub stamps spaced evenly along the segment
+        // (the outline's noise stays the one around the brush), so the rims
+        // merge into smooth walls like a slow glide's.
+        body = edge = halo = 0.;
+        vec2 ba0 = b*asp - pa;
+        for (int i = 0; i < ${SUBSTAMPS}; i++) {
+          if (i >= nSub) break;
+          float t = (float(i) + .5)/float(nSub), ri = mix(rA, rB, t);
+          float di = mix(dLine, length(p - pa - ba0*t)*inv + nz, bloomShape);
+          body += 1. - smoothstep(ri*.5, ri, di);
+          edge += smoothstep(ri*(.45 + .35*wash), ri*.9, di) * (1. - smoothstep(ri*.9, ri*1.05, di));
+          halo += exp(-pow(di/(ri*1.3), 2.)) * .12 * (1. - .7*wash);
+        }
+        body /= float(nSub); edge /= float(nSub); halo /= float(nSub);
+      }
       // pigment granulation
       float gran = .45 + .55*fbm(p*70. + seed*3.1) * (.6 + .4*vnoise(p*190.));
-      float core = exp(-pow(d/(r/(1. + ${(BLOOM_MAX - 1).toFixed(3)}*wash)*.33), 2.)); // finger-sized
-      float halo = exp(-pow(dn/(r*1.3), 2.)) * .12 * (1. - .7*wash);
+      float core = exp(-pow((dCore < 0. ? d : dCore)/(r/(1. + ${(BLOOM_MAX - 1).toFixed(3)}*wash)*.33), 2.)); // finger-sized
       // Washes are pale inside with pigment pooled at the spreading rim.
       vec3 col = color*(body*gran*.55*(1. - .8*wash) + edge*(.85 + .9*wash) + halo) + mix(color, vec3(1.), .35)*core*.8;
       // Every term carries some alpha so a spot painted over and over converges
@@ -509,6 +569,12 @@
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  // A finger held still to bloom is a long press to Android Chrome, which
+  // buzzed (its long-press haptic) even with the menu cancelled. Cancelling
+  // touchstart takes the touch out of the browser's gesture detection
+  // altogether; pointer events still arrive, and a tap still counts as a
+  // user gesture for starting the sound.
+  canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
   document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
   // Safari (iPad, iPhone) ignores user-scalable=no and treats two-finger
   // painting as a pinch-zoom; its own gesture events can still be cancelled.
@@ -684,12 +750,28 @@
       if (!p.anchor) { p.anchor = lastPt; p.restFrom = Math.max(TAP_SIZE, p.sizeF); }
       // (keeps up with a gliding finger, and closes in on it as the bloom
       // fades with speed: it trailed ~half the brush behind when the glide
-      // turned into a stroke, and the white core jumped forward to the finger)
-      const k = Math.min(1, dt * (2 + 25 * net) / Math.max(0.15, p.calm === undefined ? 1 : p.calm));
+      // turned into a stroke, and the white core jumped forward to the finger.
+      // It follows the current speed too, since net lags a quick start: in the
+      // owner's recording it still trailed 0.05 screen heights at the switch.)
+      const k = Math.min(1, dt * (2 + 25 * Math.max(net, p.speed)) / Math.max(0.15, p.calm === undefined ? 1 : p.calm));
       p.anchor = [p.anchor[0] + (lastPt[0] - p.anchor[0]) * k, p.anchor[1] + (lastPt[1] - p.anchor[1]) * k];
+      p.anchorK = k;
       p.dwell += dt;
+      p.lead = null;
     }
-    else { p.anchor = null; p.dwell = Math.max(0, p.dwell - dt * 8); }
+    else {
+      // Leaving a bloom, the stroke catches up with the finger over ~0.15 s
+      // (p.lead) instead of jumping there: the bloom's center trails a
+      // gliding finger, and the jump drew the white core as a streak ahead
+      // of the bloom (seen replaying the owner's recording).
+      if (p.anchor && p.dwell > 0.12) { p.lead = p.anchor; p.leadK = p.anchorK || 0; }
+      p.anchor = null; p.dwell = Math.max(0, p.dwell - dt * 8);
+      if (p.lead) {
+        p.leadK = Math.min(1, p.leadK + dt / 0.15);
+        p.lead = [p.lead[0] + (lastPt[0] - p.lead[0]) * p.leadK, p.lead[1] + (lastPt[1] - p.lead[1]) * p.leadK];
+        if (p.leadK >= 1) p.lead = null;
+      }
+    }
     // Brush size:
     //  speed   - slow strokes are fat, quick flicks become fine threads
     //  contact - fingertip vs. flat finger pad (where the device reports it)
@@ -728,21 +810,35 @@
     const plain = base * p.pressure * p.contact * speedF;
     // (An exponential taper shrank fastest at the start: the walls bent in
     // at a corner, and it was over in about 0.3 s.)
+    // The bloom's extra width (over a plain stroke's) tapers on its own and
+    // adds to the plain width, which follows the speed, smoothed as on any
+    // stroke. (Multiplying the plain width by the bloom's factor magnified
+    // every change of speed: in the owner's recording, slowing into a turn
+    // and speeding out of it swelled the tube, then cut it 38% in 0.2 s.)
+    let taperK = 0;
     if (still) { p.carry = p.look = p.bloom; p.taper = -1; }
     else {
-      if (p.wasStill) { p.carry0 = Math.max(1, p.r / plain); p.look0 = p.look || 1; p.taper = 0; }
+      if (p.wasStill) { p.extra0 = Math.max(0, p.r - plain); p.rp = p.r - p.extra0; p.look0 = p.look || 1; p.taper = 0; }
       if (p.taper >= 0) {
         p.taper += (dist + dt * TAPER_PACE) / TAPER_DIST;
-        const u = Math.min(1, p.taper), k = 1 - u * u * (3 - 2 * u);
-        p.carry = 1 + (p.carry0 - 1) * k; p.look = 1 + (p.look0 - 1) * k;
+        const u = Math.min(1, p.taper);
+        taperK = 1 - u * u * (3 - 2 * u);
+        p.look = 1 + (p.look0 - 1) * taperK;
         if (u >= 1) p.taper = -1;
-      } else p.carry = p.look = 1;
+      } else p.look = 1;
     }
-    const bloom = p.carry, washed = Math.min(BLOOM_MAX, still ? p.bloom : (p.look || 1));
-    const target = Math.min(0.32, plain * bloom);
-    const kr = (p.age < 0.25 && target < p.r) ? 25 : 10; // early flicks thin out fast
-    if (!still && bloom > 1.001) p.r = target; // (the taper is already smooth)
-    else p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * kr);
+    const washed = Math.min(BLOOM_MAX, still ? p.bloom : (p.look || 1));
+    if (still) {
+      const target = Math.min(0.32, plain * p.bloom);
+      p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * 10);
+      p.rp = p.r;
+    } else {
+      if (p.rp === undefined || p.r === 0) p.rp = plain;
+      const kr = (p.age < 0.25 && plain < p.rp) ? 25 : 10; // early flicks thin out fast
+      p.rp += (plain - p.rp) * Math.min(1, dt * kr);
+      p.r = Math.min(0.32, p.rp + (p.extra0 || 0) * taperK);
+    }
+    p.carry = p.r / plain; // (how much wider than a plain stroke, for the record)
     p.wasStill = still;
     // Color drifts through the spectrum as you paint.
     p.hue = (p.hue + dt * 0.02 + dist * 0.06) % 1;
@@ -752,6 +848,7 @@
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(washed, -0.9));
     gl.uniform1f(u.seed, p.seed);
+    gl.uniform1f(u.rPlain, plain);
     const washNow = (washed - 1) / (BLOOM_MAX - 1);
     const rPrev = p.rPrev === undefined ? p.r : p.rPrev, wPrev = p.washPrev === undefined ? washNow : p.washPrev;
     gl.uniform1f(u.time, time);
@@ -762,8 +859,9 @@
     // (Stamping a dab each frame while gliding, then switching to segments
     // on leaving the bloom, roughly doubled the paint at once: a puff.)
     // Leaving a bloom, the stroke starts from where the bloom was painted.
-    const segs = (still && p.dwell > 0.12) ? [p.lastAnchor || p.anchor, p.anchor] : (p.lastAnchor ? [p.lastAnchor, ...pts.slice(1)] : pts);
-    p.lastAnchor = (still && p.dwell > 0.12) ? p.anchor : null;
+    const held = (still && p.dwell > 0.12) ? p.anchor : p.lead;
+    const segs = held ? [p.lastAnchor || held, held] : (p.lastAnchor ? [p.lastAnchor, ...pts.slice(1)] : pts);
+    p.lastAnchor = held || null;
     for (let i = 1; i < segs.length; i++) {
       // (size and wash blend from last frame's to this frame's along the path)
       const f0 = (i - 1) / (segs.length - 1), f1 = i / (segs.length - 1);
@@ -827,6 +925,7 @@
     const u = splat.u;
     gl.uniform1f(u.rA, s.r); gl.uniform1f(u.rB, s.r);
     gl.uniform2f(u.dirS, 0, 0); // (a star's own segments are long and smooth)
+    gl.uniform1f(u.rPlain, s.r);
     gl.uniform3f(u.color, s.color[0], s.color[1], s.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * f);
     gl.uniform1f(u.seed, s.seed);
