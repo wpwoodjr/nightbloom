@@ -162,22 +162,28 @@ const Sound = (() => {
   function rustleBuffer(seconds) {
     const sr = ctx.sampleRate, len = Math.floor(sr * seconds);
     const buf = ctx.createBuffer(2, len, sr);
-    for (let ch = 0; ch < 2; ch++) {
-      const d = buf.getChannelData(ch);
-      // Activity rises and falls a few times per loop (whole cycles, so it loops cleanly).
-      const ph = [0, 1, 2].map(() => Math.random() * 6.283);
-      const activity = (u) => 0.5 + 0.25 * Math.sin(6.283 * u + ph[0]) + 0.15 * Math.sin(6.283 * 3 * u + ph[1]) + 0.1 * Math.sin(6.283 * 7 * u + ph[2]);
-      for (let t = 0; ;) {
-        const act = activity(t / seconds);
-        t += -Math.log(1 - Math.random()) / (12 + 260 * act * act); // grains per second
-        if (t >= seconds) break;
-        const start = Math.floor(t * sr);
-        const dur = Math.floor(sr * (0.0015 + 0.02 * Math.random() ** 2));
-        const amp = (0.1 + 0.9 * Math.random() ** 3) * (0.3 + 0.7 * act);
-        for (let k = 0; k < dur; k++) d[(start + k) % len] += (Math.random() * 2 - 1) * amp * Math.exp(-5 * k / dur);
+    const L = buf.getChannelData(0), R = buf.getChannelData(1);
+    // Activity rises and falls a few times per loop (whole cycles, so it loops cleanly).
+    const ph = [0, 1, 2].map(() => Math.random() * 6.283);
+    const activity = (u) => 0.5 + 0.25 * Math.sin(6.283 * u + ph[0]) + 0.15 * Math.sin(6.283 * 3 * u + ph[1]) + 0.1 * Math.sin(6.283 * 7 * u + ph[2]);
+    // Each grain is placed somewhere across the stereo field (the same sound in
+    // both channels, louder on one side). Separate grains per channel put every
+    // crackle hard left or hard right.
+    for (let t = 0; ;) {
+      const act = activity(t / seconds);
+      t += -Math.log(1 - Math.random()) / (24 + 520 * act * act); // grains per second (both sides)
+      if (t >= seconds) break;
+      const start = Math.floor(t * sr);
+      const dur = Math.floor(sr * (0.0015 + 0.02 * Math.random() ** 2));
+      const amp = (0.1 + 0.9 * Math.random() ** 3) * (0.3 + 0.7 * act);
+      const a = (0.5 + (Math.random() - 0.5) * 0.3) * Math.PI / 2; // pan: near the middle (at most ~4 dB to one side)
+      const gl = Math.cos(a) * amp, gr = Math.sin(a) * amp;
+      for (let k = 0; k < dur; k++) {
+        const x = (Math.random() * 2 - 1) * Math.exp(-5 * k / dur), i = (start + k) % len;
+        L[i] += x * gl; R[i] += x * gr;
       }
-      for (let i = 0, prev = 0; i < len; i++) { const x = d[i]; d[i] = x - 0.7 * prev; prev = x; } // crisp
     }
+    for (const d of [L, R]) for (let i = 0, prev = 0; i < len; i++) { const x = d[i]; d[i] = x - 0.5 * prev; prev = x; } // crisp
     return buf;
   }
 
@@ -189,7 +195,7 @@ const Sound = (() => {
     const send = ctx.createGain(); send.gain.value = 0.25; level.connect(send).connect(reverbIn);
 
     const crackle = ctx.createBufferSource(); crackle.buffer = rustleBuffer(9); crackle.loop = true;
-    const cHP = ctx.createBiquadFilter(); cHP.type = 'highpass'; cHP.frequency.value = 1400;
+    const cHP = ctx.createBiquadFilter(); cHP.type = 'highpass'; cHP.frequency.value = 600;
     const cLP = ctx.createBiquadFilter(); cLP.type = 'lowpass'; cLP.frequency.value = 7000;
     const cGain = ctx.createGain(); cGain.gain.value = 0.35;
     crackle.connect(cHP).connect(cLP).connect(cGain).connect(gust);
@@ -198,10 +204,16 @@ const Sound = (() => {
     const wBP = ctx.createBiquadFilter(); wBP.type = 'bandpass'; wBP.frequency.value = 1100; wBP.Q.value = 0.5;
     const wGain = ctx.createGain(); wGain.gain.value = 0.05;
     wind.connect(wBP).connect(wGain).connect(gust);
+    // A low, soft rush under it, following the gusts too (body, not rumble)
+    const low = ctx.createBufferSource(); low.buffer = noiseBuf; low.loop = true; low.playbackRate.value = 0.71;
+    const lLP = ctx.createBiquadFilter(); lLP.type = 'lowpass'; lLP.frequency.value = 350; lLP.Q.value = 0.6;
+    const lHP = ctx.createBiquadFilter(); lHP.type = 'highpass'; lHP.frequency.value = 70;
+    const lGain = ctx.createGain(); lGain.gain.value = 0.05;
+    low.connect(lHP).connect(lLP).connect(lGain).connect(gust);
 
     const t = ctx.currentTime;
-    crackle.start(t); wind.start(t);
-    return { level, gust, wBP, nextGust: 0 };
+    crackle.start(t); wind.start(t); low.start(t);
+    return { level, gust, wBP, lLP, nextGust: 0 };
   }
 
   function idleTick() {
@@ -220,6 +232,7 @@ const Sound = (() => {
       const g = 0.25 + 0.75 * Math.random() ** 1.5;
       leaves.gust.gain.setTargetAtTime(g, now, 0.7 + Math.random() * 1.5);
       leaves.wBP.frequency.setTargetAtTime(800 + g * 900, now, 1.5);
+      leaves.lLP.frequency.setTargetAtTime(250 + g * 250, now, 1.5);
       leaves.nextGust = now + 1.2 + Math.random() * 4;
     }
   }
