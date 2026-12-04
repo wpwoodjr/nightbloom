@@ -40,6 +40,13 @@
   // "moving", or flicker, and paint a hard blob instead of blooming.
   const STILL_ENTER = 0.09;
   const STILL_EXIT = 0.2;
+  // Flick: lift the finger while it's moving fast, and the light flies on as
+  // a shooting star that sheds sparks, bounces off the screen's edges, and
+  // slows, curls and fades.
+  const FLICK_SPEED = 1.4;   // release speed (screen heights per second) that counts as a flick
+  const STAR_LIFE = 1.8;     // seconds a shooting star lasts
+  const STAR_DRAG = 1.6;     // per second: how quickly it slows
+  const MAX_STARS = 6;
 
   // ---- shaders -------------------------------------------------------------
   const NOISE = `
@@ -400,7 +407,7 @@
       hue, sat, val, color: hsv(hue, sat, val),
       r: 0, speed: 0, frameDist: 0, noteDist: 0, lastNote: 0,
       pen: e.pointerType === 'pen', pressure: 1, seed: Math.random() * 100,
-      contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [[time, x, y]], anchor: null, age: 0, restFrom: TAP_SIZE, sizeF: TAP_SIZE,
+      recent: [[e.timeStamp / 1000, x, y]], contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [[time, x, y]], anchor: null, age: 0, restFrom: TAP_SIZE, sizeF: TAP_SIZE,
     };
     pointers.set(e.pointerId, p);
     Sound.touch(x, p.color, hue, sat);
@@ -410,7 +417,12 @@
     const p = pointers.get(e.pointerId);
     if (!p || !p.down) return;
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-    for (const ev of (evs.length ? evs : [e])) p.queue.push(toUV(ev));
+    for (const ev of (evs.length ? evs : [e])) {
+      const pt = toUV(ev);
+      p.queue.push(pt);
+      p.recent.push([ev.timeStamp / 1000, pt[0], pt[1]]);
+    }
+    while (p.recent.length > 2 && p.recent[p.recent.length - 1][0] - p.recent[0][0] > 0.15) p.recent.shift();
     if (p.pen && e.pressure > 0) p.pressure = 0.4 + e.pressure;
     const c = contactOf(e);
     if (c) p.contactTarget = contactFactor(c);
@@ -418,9 +430,32 @@
 
   const end = (e) => {
     const p = pointers.get(e.pointerId);
+    if (p && p.down && e.type === 'pointerup') flick(p, e);
     if (p) p.down = false;
     Sound.start(); // iOS sometimes only unlocks audio on touchend
   };
+  // Released while moving fast? Speed over the last 80 ms up to the lift itself,
+  // so a finger that stopped before lifting doesn't count.
+  function flick(p, e) {
+    const up = e.timeStamp / 1000, [ux, uy] = toUV(e);
+    const pts = p.recent.filter((s) => up - s[0] <= 0.08);
+    pts.push([up, ux, uy]);
+    const span = up - pts[0][0];
+    if (span < 0.015) return;
+    const vx = (ux - pts[0][1]) * aspect() / span, vy = (uy - pts[0][2]) / span;
+    const speed = Math.hypot(vx, vy);
+    if (speed < FLICK_SPEED) return;
+    if (stars.length >= MAX_STARS) stars.shift();
+    const k = Math.min(speed, 4) * 0.45 / speed; // (flies on at under half the release speed)
+    const base = BRUSH * Math.min(1, aspect());
+    stars.push({
+      pts: p.queue.slice(), x: p.x, y: p.y, vx: vx * k, vy: vy * k, age: 0, life: STAR_LIFE, nextSpark: 0,
+      hue: p.hue, sat: p.sat, val: Math.max(p.val, 0.85), color: p.color, seed: p.seed,
+      r0: Math.min(base * 0.6, Math.max(base * 0.3, p.r)),
+      curl: (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random()), // radians per second
+    });
+    Sound.flick(ux, uy, speed, Math.sign(vx));
+  }
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -643,6 +678,57 @@
     p.queue = [lastPt];
   }
 
+  // A shooting star: carries on from where the flick's stroke ended (the same
+  // chord-weighted segments, so the join is seamless), turning at a steady
+  // rate as it slows, so it ends in a curl.
+  // Sparks are tiny short-lived stars of their own, without sparks or glow.
+  const stars = [], sparks = [];
+  function drawStar(s, dt) {
+    s.age += dt;
+    const f = Math.max(0, 1 - s.age / s.life);
+    const a = s.curl * dt, c = Math.cos(a), sn = Math.sin(a), drag = Math.exp(-STAR_DRAG * dt);
+    [s.vx, s.vy] = [(s.vx * c - s.vy * sn) * drag, (s.vx * sn + s.vy * c) * drag];
+    s.x += s.vx / aspect() * dt; s.y += s.vy * dt;
+    // Bounce off the screen's edges (a star, not a spark), with a soft chime
+    if (!s.spark) {
+      const m = 0.015, bx = s.x < m ? 1 : s.x > 1 - m ? -1 : 0, by = s.y < m ? 1 : s.y > 1 - m ? -1 : 0;
+      if (bx && bx * s.vx < 0) { s.vx = -s.vx * 0.85; s.x = bx > 0 ? m : 1 - m; Sound.bounce(s.x, s.y); }
+      if (by && by * s.vy < 0) { s.vy = -s.vy * 0.85; s.y = by > 0 ? m : 1 - m; Sound.bounce(s.x, s.y); }
+      // Shed sparks while it's bright: drifting off to the sides, slower than the star
+      if (s.age > s.nextSpark && f > 0.2 && sparks.length < 80) {
+        s.nextSpark = s.age + 0.03 + Math.random() * 0.04;
+        const side = (Math.random() < 0.5 ? -1 : 1) * (0.03 + Math.random() * 0.07);
+        const v = Math.hypot(s.vx, s.vy) || 1;
+        sparks.push({
+          spark: true, pts: [[s.x, s.y]], x: s.x, y: s.y, age: 0, life: 0.15 + Math.random() * 0.25,
+          vx: s.vx * 0.15 - s.vy / v * side, vy: s.vy * 0.15 + s.vx / v * side,
+          hue: (s.hue + (Math.random() - 0.5) * 0.15 + 1) % 1, sat: s.sat * 0.8, val: s.val, seed: s.seed + Math.random() * 10,
+          r0: s.r0 * (0.35 + Math.random() * 0.3), curl: (Math.random() - 0.5) * 4,
+        });
+      }
+    }
+    s.pts.push([s.x, s.y]);
+    s.hue = (s.hue + dt * 0.12) % 1;
+    s.color = hsv(s.hue, s.sat, s.val);
+    s.r = s.r0 * (0.35 + 0.65 * f) * (1 + 0.3 * Math.sin(s.age * 31 + s.seed)); // (twinkles)
+    const u = splat.u;
+    gl.uniform1f(u.r, s.r);
+    gl.uniform3f(u.color, s.color[0], s.color[1], s.color[2]);
+    gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * f);
+    gl.uniform1f(u.seed, s.seed);
+    gl.uniform1f(u.wash, 0);
+    gl.uniform1f(u.time, time);
+    gl.uniform1f(u.startCap, 0);
+    for (let i = 1; i < s.pts.length; i++) {
+      gl.uniform2f(u.a, s.pts[i - 1][0], s.pts[i - 1][1]);
+      gl.uniform2f(u.b, s.pts[i][0], s.pts[i][1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    s.pts = [[s.x, s.y]];
+    s.glow = f;
+    return f > 0;
+  }
+
   const ptrBuf = new Float32Array(MAXP * 4);
   const colBuf = new Float32Array(MAXP * 3);
 
@@ -660,6 +746,7 @@
     last = now;
     time += dt;
     for (const p of pointers.values()) if (p.down) lastPaint = time;
+    if (stars.length || sparks.length) lastPaint = time;
     // Long idle: clear what little is left, draw this last (black) frame, stop.
     const sleepNow = !pointers.size && time - lastPaint > SLEEP_AFTER;
     if (sleepNow) clearAll();
@@ -680,6 +767,8 @@
       if (p.down) drawStroke(p, dt);
       else { p.frameDist = 0; p.speed *= Math.exp(-dt * 6); }
     }
+    for (let i = stars.length - 1; i >= 0; i--) if (!drawStar(stars[i], dt)) stars.splice(i, 1);
+    for (let i = sparks.length - 1; i >= 0; i--) if (!drawStar(sparks[i], dt)) sparks.splice(i, 1);
     gl.disable(gl.BLEND);
     [A, B] = [B, A];
 
@@ -691,6 +780,12 @@
       if (np >= MAXP) continue;
       ptrBuf.set([p.x, p.y, Math.min(p.r || 0.03, 0.07), p.glow], np * 4);
       colBuf.set(p.color, np * 3);
+      np++;
+    }
+    for (const s of stars) {
+      if (np >= MAXP) break;
+      ptrBuf.set([s.x, s.y, s.r * 1.6, s.glow * 0.9], np * 4);
+      colBuf.set(s.color, np * 3);
       np++;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

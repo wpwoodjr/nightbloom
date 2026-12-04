@@ -259,9 +259,9 @@ const Sound = (() => {
   }
 
   // FM bell. brightness 0..1 controls how glassy the attack is.
-  function chime(midi, vel, pan, brightness = 0.5, length = 4) {
+  function chime(midi, vel, pan, brightness = 0.5, length = 4, delay = 0) {
     if (!started) return;
-    const t = ctx.currentTime + 0.01, f = mtof(midi);
+    const t = ctx.currentTime + 0.01 + delay, f = mtof(midi);
     const car = ctx.createOscillator(); car.frequency.value = f;
     const mod = ctx.createOscillator(); mod.frequency.value = f * 3.5;
     const mg = ctx.createGain();
@@ -314,6 +314,28 @@ const Sound = (() => {
     o.start(t); o.stop(t + 2.6);
   }
 
+  // Shooting star (a flick): a quick rising run of bells from the flick's
+  // height, longer for faster flicks, panning the way it flies.
+  function flick(x, y, speed, dir) {
+    if (!started || muted || ctx.state !== 'running') return;
+    lastActive = ctx.currentTime;
+    const n = Math.min(5, 3 + Math.floor(speed - 1.4));
+    const i0 = Math.max(0, Math.min(MELODY_SCALE.length - n, Math.floor(y * MELODY_SCALE.length)));
+    for (let k = 0; k < n; k++) {
+      const pan = Math.max(-0.9, Math.min(0.9, x * 1.6 - 0.8 + dir * k * 0.12));
+      chime(MELODY_SCALE[i0 + k], 0.075 * (1 - k * 0.13), pan, 0.55, 3, k * 0.085);
+    }
+  }
+
+  // A shooting star bounces off an edge: one soft, high bell, pitched by height.
+  let lastBounce = 0;
+  function bounce(x, y) {
+    if (!started || muted || ctx.state !== 'running' || ctx.currentTime - lastBounce < 0.12) return;
+    lastBounce = ctx.currentTime;
+    const i = Math.min(MELODY_SCALE.length - 1, Math.floor(y * MELODY_SCALE.length) + 3);
+    chime(MELODY_SCALE[Math.max(0, i)], 0.06, Math.max(-0.9, Math.min(0.9, x * 1.6 - 0.8)), 0.7, 2.5);
+  }
+
   // Called every frame with the pointer list.
   function update(pointers) {
     if (!started || ctx.state !== 'running') return; // (asleep: muted or hidden)
@@ -349,5 +371,5 @@ const Sound = (() => {
     return muted;
   }
 
-  return { start, touch, update, toggleMute, get muted() { return muted; } };
+  return { start, touch, flick, bounce, update, toggleMute, get muted() { return muted; } };
 })();

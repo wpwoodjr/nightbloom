@@ -47,6 +47,16 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
   - The bloom outline is defined in the dab's own frame (lobes and frills by direction around the center, distance relative to the radius), so it grows smoothly instead of averaging into a disc.
   - The finger glow and the white core stay finger-sized during a bloom.
 
+### Flicks: shooting stars
+
+Lift the finger while it's still moving fast (`FLICK_SPEED`, 1.4 screen heights/s, measured over the last 80 ms up to the `pointerup` itself, so stopping before lifting doesn't count; `pointercancel` never counts) and the light flies on as a shooting star (`stars`, `drawStar`):
+
+- it starts from the stroke's last drawn point and undrawn queue with `startCap` 0, so it continues the stroke seamlessly through the same chord-weighted segments.
+- it flies at 0.45× the release speed (capped), slows (`STAR_DRAG`), turns at a steady random rate so it ends in a curl, drifts in hue, twinkles in radius, and fades over `STAR_LIFE` (1.8 s). Its head gets a finger glow.
+- it bounces off the screen's edges, with a soft high bell (`Sound.bounce`).
+- it sheds short-lived sparks (`sparks`, tiny stars without sparks or glow). Longer, faster sparks looked like fern fronds.
+- `Sound.flick` plays a rising run of 3–5 bells from the flick's height, panned the way it flies. Up to `MAX_STARS` (6) at once; stars and sparks keep the idle timer awake.
+
 ### Other gotchas
 
 - **Flow drift**: the flow field spans only a few noise cells across the screen, so it doesn't average out. It used to carry the whole painting right and up, the same way every launch (since `time` starts at 0). Now:
@@ -72,6 +82,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 - **Screen off / hidden**: the context is suspended, and its clock stops, but `setTimeout` loops keep firing in the background. `chordLoop` and `ambientChime` skip their notes unless `ctx.state === 'running'`. Otherwise every chord and chime scheduled while hidden started at once on resume (76 oscillators after 40 s hidden), which crackled on a Googlebook.
 - **Touch tone**: lower notes for darker colors (luminance picks the octave), hue picks the scale step, and saturation makes the attack more glassy.
 - **While painting**: chimes pitched by height on screen, plus band-passed noise whose loudness follows finger speed.
+- **Flicks**: `flick()` is a rising bell run (staggered with `chime()`'s `delay`), and `bounce()` a single high bell (at most one per 0.12 s). Both skip while muted or asleep.
 - `VOLUME` is the master level, set at once so the first touch's tone is audible; only the pad bus fades in. (A master fade-in made the first touch silent.) `M` mutes.
 - **Muted** (`toggleMute`): the master fades to 0, then the context is suspended after 2 s to save battery. Touch tones and `update()` skip their notes while muted or asleep, so nothing piles up for unmute. The visibility handler and `start()` don't resume a muted context; unmuting resumes it (the button is a gesture).
 - **Startup**: `build()` creates the whole graph, including the reverb impulse, about 100 ms after page load, paused (`suspended`). `start()` (first touch) only resumes it and starts the chords, so the first tone is quick and has its full reverb. Android doesn't count a touch's `pointerdown` as a gesture, so the resume may only succeed on `pointerup`; main.js calls `Sound.start()` on both.
