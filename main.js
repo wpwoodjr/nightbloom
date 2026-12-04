@@ -40,6 +40,9 @@
   // "moving", or flicker, and paint a hard blob instead of blooming.
   const STILL_ENTER = 0.09;
   const STILL_EXIT = 0.2;
+  // A finger moving off a bloom tapers from the bloom's width to its own over
+  // about this distance (screen heights), and over about 1/3 s.
+  const TAPER_DIST = 0.1;
   // Flick: lift the finger while it's moving fast, and the light flies on as
   // a shooting star that sheds sparks, bounces off the screen's edges, and
   // slows, curls and fades.
@@ -651,14 +654,18 @@
     p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
     const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
     p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
-    // The bloom belongs to the held dab. A finger moving off it paints a plain
-    // strand at its own size, starting inside the bloom: sweeping the bloom-
-    // sized, frothy brush along made it burst out before thinning.
-    const bloom = still ? p.bloom : 1;
-    const target = Math.min(0.32, base * p.pressure * p.contact * speedF * bloom);
+    // Moving off a bloom, the brush tapers from the bloom's width to its own
+    // (p.carry: how much wider than plain), mostly by distance. Its brightness
+    // follows the width, as in the bloom itself.
+    const plain = base * p.pressure * p.contact * speedF;
+    if (still) p.carry = p.bloom;
+    else if (p.wasStill) p.carry = Math.max(1, p.r / plain); // (exactly the size it had)
+    else p.carry = 1 + ((p.carry || 1) - 1) * Math.exp(-dist / TAPER_DIST - dt * 3);
+    const bloom = p.carry, washed = Math.min(BLOOM_MAX, bloom);
+    const target = Math.min(0.32, plain * bloom);
     const kr = (p.age < 0.25 && target < p.r) ? 25 : 10; // early flicks thin out fast
-    p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * kr);
-    if (!still && p.wasStill) p.r = Math.min(p.r, target);
+    if (!still && bloom > 1.001) p.r = target; // (the taper is already smooth)
+    else p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * kr);
     p.wasStill = still;
     // Color drifts through the spectrum as you paint.
     p.hue = (p.hue + dt * 0.02 + dist * 0.06) % 1;
@@ -667,9 +674,9 @@
     const u = splat.u;
     gl.uniform1f(u.r, p.r);
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
-    gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(bloom, -0.9));
+    gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(washed, -0.9));
     gl.uniform1f(u.seed, p.seed);
-    gl.uniform1f(u.wash, (bloom - 1) / (BLOOM_MAX - 1));
+    gl.uniform1f(u.wash, still ? (washed - 1) / (BLOOM_MAX - 1) : 0); // (moving with it, the wash's frothy rim turned to lace)
     gl.uniform1f(u.time, time);
     // Resting finger: paint one steady dab at the settled point (no jitter).
     const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : pts;

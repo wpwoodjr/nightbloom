@@ -46,7 +46,7 @@ Two half-float ping-pong textures hold the painting (RGBA8 fallback with scaled 
 - **Bloom**: holding still spreads the dab (`BLOOM_*`). "Still" means **net** movement over the last 0.3 s, not instantaneous speed, because a resting finger jitters constantly. It has hysteresis: still below `STILL_ENTER` (0.09 screen heights/s), moving again only above `STILL_EXIT` (0.2). With a single 0.06 threshold, a finger that crept or rolled after stopping stayed "moving" or flickered, and painted a hard, defined blob instead of blooming (a slow moving brush stamps a full dot each frame). The bloom center (`p.anchor`) glides after the finger.
   - The bloom outline is defined in the dab's own frame (lobes and frills by direction around the center, distance relative to the radius), so it grows smoothly instead of averaging into a disc.
   - The finger glow and the white core stay finger-sized during a bloom.
-  - The bloom belongs to the still dab only. Once the finger counts as moving again, the brush drops straight to its plain size (no bloom, no wash), so a strand comes out of the bloom. Carrying the bloom-sized, frothy brush into the movement (shrinking over ~0.3 s) made it burst out wide before thinning, e.g. when a slow gliding bloom sped up.
+  - **Moving off a bloom** (e.g. a slow gliding bloom that speeds up), the brush tapers from exactly the size it had to its plain size (`p.carry`, mostly by distance: `TAPER_DIST`, 0.1 screen heights, plus ~1/3 s), with brightness scaled by width as in a bloom, but **no wash**: the wash's frothy rim swept along burst out as lace. Dropping straight to the plain size looked like a jump.
 
 ### Flicks: shooting stars
 
