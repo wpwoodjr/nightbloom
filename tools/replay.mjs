@@ -49,7 +49,7 @@ const html = fs.readFileSync(path.join(repo, 'index.html'), 'utf8')
 const page = path.join(dir, `${base}.html`);
 fs.writeFileSync(page, html);
 const [, , w, h] = d.meta.canvasCss.map(Math.round);
-const budget = Math.max(...samples.map(x => x[1]), ...String(snaps).split(',').map(Number)) + 3000;
+const budget = Math.ceil(Math.max(...samples.map(x => x[1]), ...String(snaps).split(',').map(Number))) + 3000; // (Chromium ignores a fractional budget and dumps nothing)
 const out = execFileSync('chromium', ['--headless', '--use-angle=gl', '--no-sandbox', '--mute-audio',
   `--window-size=${w},${h}`, `--force-device-scale-factor=${d.meta.dpr}`, `--virtual-time-budget=${budget}`,
   '--dump-dom', 'file://' + page], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });

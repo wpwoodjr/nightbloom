@@ -273,6 +273,9 @@
         float frill = fbm(cs*3. + seed*1.7 + vec2(d/r*1.4)) - .5;
         dn = d / max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
         dn += (fbm(rel/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
+        // finer raggedness on top (the owner liked the spiky edge that the
+        // hash's old seams used to give; this is the same without the seams)
+        dn += (fbm(rel/r*6. + seed*2.3 + 5.1) - .5)*r*.25;
       } else {
         // Ragged edge: noise at a scale set by the brush size. The size varies
         // from pixel to pixel here, so blend two fixed scales by it (one
@@ -298,6 +301,7 @@
         // distance is d, which left a flat front on a wide brush)
         inv = 1./max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
         nz = (fbm(rb/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash)*calmEdge;
+        nz += (fbm(rb/r*6. + seed*2.3 + 5.1) - .5)*r*.25*calmEdge; // (finer, as the dab's)
         float dBloom = (s > L ? db : d)*inv + nz;
         // Moving far for its size in one frame, a bloom-like brush is drawn
         // as several bloom stamps along the segment (below). As one capsule
