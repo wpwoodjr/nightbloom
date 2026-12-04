@@ -217,12 +217,16 @@
         dn = d / max(.35, 1. + (lobes*1.3 + frill*.25)*wash);
         dn += (fbm(rel/r*1.75 + seed) - .5)*r*.8*(1. - .6*wash);
       } else {
-        dn = d + (fbm(p*(5./r)*.35 + seed) - .5)*r*.8;
-        // Moving with a still-large brush: a creeping, cauliflower-like edge.
-        if (wash > 0.) dn += (fbm(p*9. + seed + vec2(time*.12, -time*.09)) - .5) * r * wash;
+        // (Calmer while it still carries a bloom's wash: the noise is scaled by
+        // r, so as a tapering brush shrank, its edge landed somewhere new each
+        // frame and turned to lace.)
+        dn = d + (fbm(p*(5./r)*.35 + seed) - .5)*r*.8*(1. - .85*wash);
       }
       float body = 1. - smoothstep(r*.5, r, dn);
       float edge = smoothstep(r*(.45 + .35*wash), r*.9, dn) * (1. - smoothstep(r*.9, r*1.05, dn));
+      // (A moving brush still carrying a bloom's wash: no pooled rim. Its width
+      // changes every frame, and the rims of overlapping segments stacked into streaks.)
+      if (L >= 1e-6) edge *= 1. - wash;
       // pigment granulation
       float gran = .45 + .55*fbm(p*70. + seed*3.1) * (.6 + .4*vnoise(p*190.));
       float core = exp(-pow(d/(r/(1. + ${(BLOOM_MAX - 1).toFixed(3)}*wash)*.33), 2.)); // finger-sized
@@ -664,15 +668,19 @@
     if (p.calm === undefined) p.calm = calm;
     p.calm += (calm - p.calm) * Math.min(1, dt * (calm < p.calm ? 2 : 3));
     p.bloom = 1 + (p.bloom - 1) * p.calm;
-    // Moving off a bloom, the brush tapers from the bright core's size (the
-    // finger's resting size) to its own (p.carry: how much wider than plain),
-    // mostly by distance, as a strand flowing out of the core. Starting from the
-    // whole bloom's width burst out as a puff when the finger sped up quickly.
+    // Moving off a bloom, the brush tapers smoothly into a plain strand, mostly
+    // by distance: its width (p.carry: how much wider than plain, starting from
+    // the width it had, at most twice the finger's resting size; the whole
+    // bloom's width burst out as a puff on a quick speed-up), and its look
+    // (p.look: the bloom's pale wash with a bright rim, and its dimmer
+    // brightness). Switching the look at once turned a gliding bloom's "tube"
+    // into a solid line in one step.
     const plain = base * p.pressure * p.contact * speedF;
-    if (still) p.carry = p.bloom;
-    else if (p.wasStill) p.carry = Math.max(1, Math.min(p.r, base * p.pressure * p.contact * 1.4) / plain);
-    else p.carry = 1 + ((p.carry || 1) - 1) * Math.exp(-dist / TAPER_DIST - dt * 3);
-    const bloom = p.carry, washed = Math.min(BLOOM_MAX, bloom);
+    const taper = Math.exp(-dist / TAPER_DIST - dt * 3);
+    if (still) p.carry = p.look = p.bloom;
+    else if (p.wasStill) p.carry = Math.max(1, Math.min(p.r, base * p.pressure * p.contact * 2.8) / plain);
+    else { p.carry = 1 + ((p.carry || 1) - 1) * taper; p.look = 1 + ((p.look || 1) - 1) * taper; }
+    const bloom = p.carry, washed = Math.min(BLOOM_MAX, still ? p.bloom : (p.look || 1));
     const target = Math.min(0.32, plain * bloom);
     const kr = (p.age < 0.25 && target < p.r) ? 25 : 10; // early flicks thin out fast
     if (!still && bloom > 1.001) p.r = target; // (the taper is already smooth)
@@ -687,7 +695,7 @@
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(washed, -0.9));
     gl.uniform1f(u.seed, p.seed);
-    gl.uniform1f(u.wash, still ? (washed - 1) / (BLOOM_MAX - 1) : 0); // (moving with it, the wash's frothy rim turned to lace)
+    gl.uniform1f(u.wash, (washed - 1) / (BLOOM_MAX - 1));
     gl.uniform1f(u.time, time);
     // Resting finger: paint one steady dab at the settled point (no jitter).
     const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : pts;
