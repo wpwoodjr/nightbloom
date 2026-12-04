@@ -651,9 +651,15 @@
     p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
     const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
     p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
-    const target = Math.min(0.32, base * p.pressure * p.contact * speedF * p.bloom);
+    // The bloom belongs to the held dab. A finger moving off it paints a plain
+    // strand at its own size, starting inside the bloom: sweeping the bloom-
+    // sized, frothy brush along made it burst out before thinning.
+    const bloom = still ? p.bloom : 1;
+    const target = Math.min(0.32, base * p.pressure * p.contact * speedF * bloom);
     const kr = (p.age < 0.25 && target < p.r) ? 25 : 10; // early flicks thin out fast
     p.r = p.r === 0 ? target : p.r + (target - p.r) * Math.min(1, dt * kr);
+    if (!still && p.wasStill) p.r = Math.min(p.r, target);
+    p.wasStill = still;
     // Color drifts through the spectrum as you paint.
     p.hue = (p.hue + dt * 0.02 + dist * 0.06) % 1;
     p.color = hsv(p.hue, p.sat, p.val);
@@ -661,9 +667,9 @@
     const u = splat.u;
     gl.uniform1f(u.r, p.r);
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
-    gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(p.bloom, -0.9));
+    gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(bloom, -0.9));
     gl.uniform1f(u.seed, p.seed);
-    gl.uniform1f(u.wash, (p.bloom - 1) / (BLOOM_MAX - 1));
+    gl.uniform1f(u.wash, (bloom - 1) / (BLOOM_MAX - 1));
     gl.uniform1f(u.time, time);
     // Resting finger: paint one steady dab at the settled point (no jitter).
     const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : pts;
