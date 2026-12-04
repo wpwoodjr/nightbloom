@@ -174,7 +174,7 @@
   const SPLAT_FS = `#version 300 es
     precision highp float;
     in vec2 uv; out vec4 o;
-    uniform vec2 res, a, b;
+    uniform vec2 res, a, b, dirS; // dirS: the brush's smoothed direction of travel
     // rA, washA: the brush at the segment's start (a); rB, washB: at its end (b)
     uniform float rA, rB, strength, seed, storeScale, startCap, washA, washB, time;
     uniform vec3 color;
@@ -195,7 +195,14 @@
       if (L < 1e-6) {
         d = length(p - pa);                    // finger held still: a dot
       } else {
+        // A short segment (slow brush) is shaded along the smoothed direction
+        // of travel. Its own direction carries the finger's jitter, and the
+        // shading reaches ~2 brush radii along it, so a pixel of jitter
+        // swung the walls by a good part of the brush: frills on every slow
+        // stroke (hidden on a glide, whose bloom centre is smoothed).
         vec2 dir = ba/L, rel = p - pa;
+        if (dot(dirS, dirS) > .5) dir = normalize(mix(dirS, dir, smoothstep(.3, 1., L/max(rA, rB))));
+        L = max(dot(ba, dir), 1e-5);
         s = dot(rel, dir);
         d = abs(dir.x*rel.y - dir.y*rel.x);
         // The brush's size and wash blend along the segment (held at the end
@@ -675,7 +682,10 @@
       // bloom centre glides after the finger (smooths jitter, follows slow drift)
       // On stopping, swell from the current size (no pinch when a drag pauses).
       if (!p.anchor) { p.anchor = lastPt; p.restFrom = Math.max(TAP_SIZE, p.sizeF); }
-      const k = Math.min(1, dt * (2 + 25 * net)); // (keeps up with a gliding finger)
+      // (keeps up with a gliding finger, and closes in on it as the bloom
+      // fades with speed: it trailed ~half the brush behind when the glide
+      // turned into a stroke, and the white core jumped forward to the finger)
+      const k = Math.min(1, dt * (2 + 25 * net) / Math.max(0.15, p.calm === undefined ? 1 : p.calm));
       p.anchor = [p.anchor[0] + (lastPt[0] - p.anchor[0]) * k, p.anchor[1] + (lastPt[1] - p.anchor[1]) * k];
       p.dwell += dt;
     }
@@ -763,6 +773,15 @@
       gl.uniform1f(u.washB, wPrev + (washNow - wPrev) * f1);
       gl.uniform1f(u.startCap, p.capped ? 0 : 1);
       p.capped = true;
+      // smoothed direction of travel, averaged over ~half a brush radius of
+      // travel (in the shader's aspect-corrected space)
+      const vx = (segs[i][0] - segs[i - 1][0]) * asp, vy = segs[i][1] - segs[i - 1][1], vl = Math.hypot(vx, vy);
+      if (vl > 1e-6) {
+        const keep = Math.exp(-vl / Math.max(1e-3, 0.5 * p.r));
+        p.dv = p.dv ? [p.dv[0] * keep + vx, p.dv[1] * keep + vy] : [vx, vy];
+      }
+      const dl = p.dv ? Math.hypot(p.dv[0], p.dv[1]) : 0;
+      if (dl > 1e-6) gl.uniform2f(u.dirS, p.dv[0] / dl, p.dv[1] / dl); else gl.uniform2f(u.dirS, 0, 0);
       gl.uniform2f(u.a, segs[i - 1][0], segs[i - 1][1]);
       gl.uniform2f(u.b, segs[i][0], segs[i][1]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -807,6 +826,7 @@
     s.r = s.r0 * (0.35 + 0.65 * f) * (1 + 0.3 * Math.sin(s.age * 31 + s.seed)); // (twinkles)
     const u = splat.u;
     gl.uniform1f(u.rA, s.r); gl.uniform1f(u.rB, s.r);
+    gl.uniform2f(u.dirS, 0, 0); // (a star's own segments are long and smooth)
     gl.uniform3f(u.color, s.color[0], s.color[1], s.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * f);
     gl.uniform1f(u.seed, s.seed);
