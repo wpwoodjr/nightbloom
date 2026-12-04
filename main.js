@@ -41,8 +41,11 @@
   const STILL_ENTER = 0.09;
   const STILL_EXIT = 0.3;
   // A finger moving off a bloom tapers from the bloom's width to its own over
-  // about this distance (screen heights), and over about 1/3 s.
-  const TAPER_DIST = 0.15;
+  // this distance (screen heights), eased in and out, so the tube's walls
+  // start parallel and curve into the line. Time counts too, as if moving at
+  // TAPER_PACE (screen heights/s), so a slow move still finishes it.
+  const TAPER_DIST = 0.45;
+  const TAPER_PACE = 0.2;
   const CALM_BELOW = 0.08;   // net movement (screen heights/s) up to which a gliding finger still blooms fully
   // Flick: lift the finger while it's moving fast, and the light flies on as
   // a shooting star that sheds sparks, bounces off the screen's edges, and
@@ -707,10 +710,18 @@
     // narrow into the line. (Switching the look at once turned a gliding
     // bloom's "tube" into a solid line in one step.)
     const plain = base * p.pressure * p.contact * speedF;
-    const taper = Math.exp(-dist / TAPER_DIST - dt * 3);
-    if (still) p.carry = p.look = p.bloom;
-    else if (p.wasStill) p.carry = Math.max(1, p.r / plain);
-    else { p.carry = 1 + ((p.carry || 1) - 1) * taper; p.look = 1 + ((p.look || 1) - 1) * taper; }
+    // (An exponential taper shrank fastest at the start: the walls bent in
+    // at a corner, and it was over in about 0.3 s.)
+    if (still) { p.carry = p.look = p.bloom; p.taper = -1; }
+    else {
+      if (p.wasStill) { p.carry0 = Math.max(1, p.r / plain); p.look0 = p.look || 1; p.taper = 0; }
+      if (p.taper >= 0) {
+        p.taper += (dist + dt * TAPER_PACE) / TAPER_DIST;
+        const u = Math.min(1, p.taper), k = 1 - u * u * (3 - 2 * u);
+        p.carry = 1 + (p.carry0 - 1) * k; p.look = 1 + (p.look0 - 1) * k;
+        if (u >= 1) p.taper = -1;
+      } else p.carry = p.look = 1;
+    }
     const bloom = p.carry, washed = Math.min(BLOOM_MAX, still ? p.bloom : (p.look || 1));
     const target = Math.min(0.32, plain * bloom);
     const kr = (p.age < 0.25 && target < p.r) ? 25 : 10; // early flicks thin out fast
