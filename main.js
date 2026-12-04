@@ -688,12 +688,6 @@
     // ~1.4 at rest, 0.7 at a gentle drag, 0.35 for a quick swipe, 0.2 for a flick
     // A still finger starts small and swells to the full resting size, so a
     // quick tap leaves a modest dot rather than a wide one.
-    const settle = Math.min(1, p.dwell / SETTLE_TIME);
-    p.sizeF = still ? p.restFrom + (1 - p.restFrom) * settle * (2 - settle) : 1 / (1 + p.speed * 2.5);
-    const speedF = 0.1 + 1.3 * p.sizeF;
-    p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
-    const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
-    p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
     // Full bloom up to a slow glide (CALM_BELOW); gliding faster, it blooms
     // less, gently, down to none where the finger turns into a strand. Without
     // this a glide grew to full size and left a big splash, like an explosion,
@@ -702,6 +696,18 @@
     const calm = still ? ce * ce * (3 - 2 * ce) : 0;
     if (p.calm === undefined) p.calm = calm;
     p.calm += (calm - p.calm) * Math.min(1, dt * (calm < p.calm ? 2 : 3));
+    const settle = Math.min(1, p.dwell / SETTLE_TIME);
+    // Gliding faster, the brush also shrinks toward a moving brush's size for
+    // that speed, with the bloom (p.calm), so by the time the glide turns into
+    // a stroke little narrowing is left. (It kept the full resting size until
+    // then, so it narrowed much faster after the switch, leaving the bloom's
+    // front ring behind as a puff with the line coming out of it.)
+    const glideF = 1 / (1 + net * 2.5);
+    p.sizeF = still ? glideF + (p.restFrom + (1 - p.restFrom) * settle * (2 - settle) - glideF) * p.calm : 1 / (1 + p.speed * 2.5);
+    const speedF = 0.1 + 1.3 * p.sizeF;
+    p.contact += (p.contactTarget - p.contact) * Math.min(1, dt * 10);
+    const t = Math.min(1, Math.max(0, (p.dwell - BLOOM_DELAY) / BLOOM_TIME));
+    p.bloom = 1 + (BLOOM_MAX - 1) * (1 - (1 - t) * (1 - t));
     p.bloom = 1 + (p.bloom - 1) * p.calm;
     // Moving off a bloom, the brush tapers smoothly into a plain strand, mostly
     // by distance: its width (p.carry: how much wider than plain, starting from
@@ -739,9 +745,14 @@
     const washNow = (washed - 1) / (BLOOM_MAX - 1);
     const rPrev = p.rPrev === undefined ? p.r : p.rPrev, wPrev = p.washPrev === undefined ? washNow : p.washPrev;
     gl.uniform1f(u.time, time);
-    // Resting finger: paint one steady dab at the settled point (no jitter).
+    // Resting or gliding finger: paint from where the bloom was last frame to
+    // where it is now (the settled point, no jitter), with the same segments
+    // as a moving stroke. Held still, that's a dab; tiny segments shade like
+    // one, and as a glide speeds up they shade more and more like a stroke.
+    // (Stamping a dab each frame while gliding, then switching to segments
+    // on leaving the bloom, roughly doubled the paint at once: a puff.)
     // Leaving a bloom, the stroke starts from where the bloom was painted.
-    const segs = (still && p.dwell > 0.12) ? [p.anchor, p.anchor] : (p.lastAnchor ? [p.lastAnchor, ...pts.slice(1)] : pts);
+    const segs = (still && p.dwell > 0.12) ? [p.lastAnchor || p.anchor, p.anchor] : (p.lastAnchor ? [p.lastAnchor, ...pts.slice(1)] : pts);
     p.lastAnchor = (still && p.dwell > 0.12) ? p.anchor : null;
     for (let i = 1; i < segs.length; i++) {
       // (size and wash blend from last frame's to this frame's along the path)
