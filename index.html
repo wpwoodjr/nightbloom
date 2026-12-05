@@ -49,25 +49,70 @@
     display: block; margin-top: .9em; font-size: 12px; letter-spacing: .25em;
     color: rgba(255,255,255,.75); text-shadow: none;
   }
+  /* Which palette is in use, its name in its own colors (set by main.js) */
+  #palname {
+    margin-top: 2.2em; font-weight: 300; font-size: 13px; letter-spacing: .3em; padding-left: .3em;
+    color: rgba(255,255,255,.55); animation: fadeIn 1.6s ease 3s both;
+  }
+  #palname span {
+    font-size: 15px; background: var(--names, #fff); -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 8px rgba(255,255,255,.25));
+  }
   @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
   @keyframes breathe { 0%,100% { opacity: 1 } 50% { opacity: .6 } }
-  #mute, #fs {
+  #mute, #fs, #palette {
     position: fixed; top: max(14px, env(safe-area-inset-top));
     width: 52px; height: 52px; padding: 0; cursor: pointer; z-index: 2;
     display: flex; align-items: center; justify-content: center;
     border: 1px solid rgba(255,255,255,.18); border-radius: 50%;
     background: rgba(255,255,255,.07); color: rgba(255,255,255,.7);
     -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
-    transition: color .3s, background .3s, transform .15s, opacity .4s; touch-action: manipulation;
+    transition: color .5s, background .5s, border-color .5s, box-shadow .5s, transform .15s, opacity .6s; touch-action: manipulation;
   }
-  /* Dimmed for good a minute after launch (ICON_DIM_AFTER in main.js), fading over 3 s. */
-  body.dim #mute, body.dim #fs { opacity: .35; transition: color .3s, background .3s, transform .15s, opacity 3s; }
+  /* Dimmed for good a minute after launch (ICON_DIM_AFTER in main.js), fading
+     over 3 s the first time (body.dim-settled then restores the usual pace) */
+  body.dim #mute, body.dim #fs, body.dim #palette { opacity: .35; }
+  body.dim:not(.dim-settled) #mute, body.dim:not(.dim-settled) #fs, body.dim:not(.dim-settled) #palette {
+    transition: color .5s, background .5s, border-color .5s, box-shadow .5s, transform .15s, opacity 3s;
+  }
+  /* Lit: on hover (.hover, from main.js: only for a mouse or pen over it, since
+     a phone keeps :hover on after a tap, and a phone in desktop mode with a
+     mouse doesn't match (hover: hover)), and for a moment after a touch or
+     click (.lit), even when dimmed. Lights up quickly, fades back slowly. */
+  #mute.lit, #fs.lit, #palette.lit,
+  body.dim #mute.lit, body.dim #fs.lit, body.dim #palette.lit {
+    opacity: 1; color: #fff; background: rgba(255,255,255,.2); border-color: rgba(255,255,255,.5);
+    box-shadow: 0 0 16px rgba(255,255,255,.35);
+    transition: color .1s, background .1s, border-color .1s, box-shadow .1s, transform .15s, opacity .1s;
+  }
+  #mute.hover, #fs.hover, #palette.hover,
+  body.dim #mute.hover, body.dim #fs.hover, body.dim #palette.hover {
+    opacity: 1; color: #fff; background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.4);
+    box-shadow: 0 0 12px rgba(255,255,255,.25);
+    transition: color .15s, background .15s, border-color .15s, box-shadow .15s, transform .15s, opacity .15s;
+  }
   #fs { right: max(14px, env(safe-area-inset-right)); }
   #mute { right: calc(max(14px, env(safe-area-inset-right)) + 64px); }
+  #palette { right: calc(max(14px, env(safe-area-inset-right)) + 128px); }
+  #palette span {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--swatch, #888);
+    opacity: .8; box-shadow: 0 0 8px rgba(255,255,255,.15); transition: opacity .5s, box-shadow .5s;
+  }
+  #palette.lit span { opacity: 1; box-shadow: 0 0 12px rgba(255,255,255,.4); transition: opacity .1s, box-shadow .1s; }
+  #palette.hover span { opacity: 1; }
   #mute svg, #fs svg { width: 26px; height: 26px; }
-  #mute:hover, #fs:hover { color: #fff; background: rgba(255,255,255,.14); }
-  #mute:active, #fs:active { transform: scale(.92); background: rgba(255,255,255,.22); }
+  #mute:active, #fs:active, #palette:active { transform: scale(.92); background: rgba(255,255,255,.22); }
   #mute .off { display: none; }
+  /* Palette name, shown for a moment when it changes */
+  #toast {
+    position: fixed; left: 0; right: 0; top: 50%; transform: translateY(-50%);
+    text-align: center; pointer-events: none; z-index: 1;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-weight: 200; font-size: 22px; letter-spacing: .35em; padding-left: .35em;
+    color: rgba(255,255,255,.85); text-shadow: 0 0 14px rgba(255,255,255,.4);
+    opacity: 0; transition: opacity 1.2s ease;
+  }
+  #toast.show { opacity: 1; transition: opacity .3s ease; }
   #mute.muted .on { display: none; }
   #mute.muted .off { display: inline; }
 </style>
@@ -77,12 +122,15 @@
 <div id="hint">
   <h1 id="title">nightbloom</h1>
   <div id="prompt">touch to paint<small>sound on</small></div>
+  <div id="palname"><span></span> palette</div>
 </div>
 <button id="fs" aria-label="Toggle fullscreen" title="Fullscreen (F)">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>
   </svg>
 </button>
+<button id="palette" aria-label="Palette" title="Palette (P)"><span></span></button>
+<div id="toast"></div>
 <button id="mute" aria-label="Toggle sound" title="Toggle sound (M)">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" fill-opacity=".25"/>

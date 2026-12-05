@@ -483,6 +483,43 @@
     const f = (n) => { const k = (n + h * 6) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
     return [f(5), f(3), f(1)];
   }
+
+  // ---- night palettes --------------------------------------------------------
+  // A stroke's "hue" is a phase (0..1) that walks and drifts as before; the
+  // palette maps it onto its own hues (stops, joined the short way round the
+  // color wheel), and sets the range of saturation and brightness for
+  // new strokes. Each palette has a matching chord set in audio.js (same key).
+  const PALETTES = [
+    { key: 'spectrum', name: 'spectrum', hues: null, sat: [0.6, 0.95], val: [0.4, 1] },
+    // hidden: kept, but the palette button skips it (and a saved choice of it
+    // falls back to spectrum)
+    { key: 'moonlight', name: 'moonlight', hidden: true, hues: [0.56, 0.62, 0.68, 0.75], sat: [0.15, 0.55], val: [0.5, 1] },
+    { key: 'embers', name: 'embers', hidden: true, hues: [0.97, 0.02, 0.07, 0.12], sat: [0.7, 1], val: [0.45, 1] },
+    { key: 'aurora', name: 'aurora', hues: [0.33, 0.42, 0.5, 0.78, 0.86], sat: [0.55, 0.9], val: [0.45, 1] },
+    // Taro patch (Hawaiian slack key): turquoise and ocean blue, through dusk, to hibiscus, coral and plumeria gold
+    { key: 'taropatch', name: 'taro patch', hues: [0.48, 0.55, 0.93, 0.99, 0.05, 0.12], sat: [0.55, 0.9], val: [0.5, 1] },
+    // Raga Malkauns (night): midnight blue (Krishna's color) and indigo, through
+    // violet, magenta and crimson, to saffron and marigold. (Holi's festival
+    // colors were tried: nearly the same hues as taro patch, and a daytime
+    // festival's mood over a midnight raga.)
+    { key: 'malkauns', name: 'malkauns', hues: [0.64, 0.7, 0.83, 0.93, 0.99, 0.07, 0.12], sat: [0.65, 0.95], val: [0.45, 1] },
+  ];
+  let palIdx = 0;
+  try { palIdx = Math.max(0, PALETTES.findIndex((q) => !q.hidden && q.key === localStorage.getItem('nightbloom-palette'))); } catch (_) {}
+  const hueOf = (phase) => {
+    const hs = PALETTES[palIdx].hues;
+    phase = ((phase % 1) + 1) % 1;
+    if (!hs) return phase;
+    // There and back across the stops (not round: from the last stop back to
+    // the first the short way could cross hues the palette doesn't have)
+    const x = (1 - Math.abs(2 * phase - 1)) * (hs.length - 1);
+    const i = Math.min(hs.length - 2, Math.floor(x)), t = x - i;
+    const a = hs[i], b = hs[i + 1];
+    const d = ((b - a) % 1 + 1.5) % 1 - 0.5; // short way round
+    const e = t * t * (3 - 2 * t);           // (lingers on each stop)
+    return a + d * e;
+  };
+  const paint = (phase, sat, val) => hsv(hueOf(phase), sat, val);
   // Map touches through the canvas's actual on-screen box. (Mobile browser
   // toolbars change the visible height; window sizes and 100vh don't track it.)
   const toUV = (e) => [(e.clientX - view.left) / view.width, 1 - (e.clientY - view.top) / view.height];
@@ -510,15 +547,16 @@
     const [x, y] = toUV(e);
     // Golden-ratio hue walk for distinct colors; brightness varies per stroke.
     const hue = (hueSeed + strokeCount * 0.61803) % 1;
-    const sat = 0.6 + Math.random() * 0.35;
-    const val = 0.4 + Math.random() * 0.6;
+    const pal = PALETTES[palIdx];
+    const sat = pal.sat[0] + Math.random() * (pal.sat[1] - pal.sat[0]);
+    const val = pal.val[0] + Math.random() * (pal.val[1] - pal.val[0]);
     strokeCount++;
     const contact = contactOf(e);
     if (contact) typicalContact = typicalContact ? typicalContact + (contact - typicalContact) * 0.2 : contact;
     const old = pointers.get(e.pointerId);
     const p = {
       id: e.pointerId, x, y, queue: [[x, y]], down: true, glow: old ? old.glow : 0,
-      hue, sat, val, color: hsv(hue, sat, val),
+      hue, sat, val, color: paint(hue, sat, val),
       r: 0, speed: 0, frameDist: 0, noteDist: 0, lastNote: 0,
       pen: e.pointerType === 'pen', pressure: 1, seed: Math.random() * 100,
       recent: [[e.timeStamp / 1000, x, y]], contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [[time, x, y]], anchor: null, age: 0, restFrom: TAP_SIZE, sizeF: TAP_SIZE,
@@ -658,13 +696,64 @@
     setTimeout(resize, 400); // some phones animate in and report the final size late
   });
 
+  // Palette button: the next night palette (and its chords). Its swatch shows
+  // the current palette; the name shows briefly in the middle of the screen.
+  const palBtn = document.getElementById('palette');
+  const toast = document.getElementById('toast');
+  let toastTimer = 0;
+  const showPalette = () => {
+    const pal = PALETTES[palIdx];
+    const stops = [0, 0.2, 0.4, 0.6, 0.8].map((ph) => {
+      const [r, g, b] = paint(ph, (pal.sat[0] + pal.sat[1]) / 2, 1).map((c) => Math.round(c * 255));
+      return `rgb(${r},${g},${b})`;
+    });
+    palBtn.style.setProperty('--swatch', `conic-gradient(${stops.join(',')},${stops[0]})`);
+    // and on the launch screen
+    const nameEl = document.querySelector('#palname span');
+    nameEl.textContent = pal.name;
+    nameEl.parentElement.style.setProperty('--names', `linear-gradient(90deg, ${stops.slice(0, 4).join(',')})`);
+    palBtn.setAttribute('aria-label', `Palette: ${pal.name} (tap for the next)`);
+    Sound.setPalette(pal.key);
+  };
+  showPalette();
+  palBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    hint.classList.add('gone');
+    do palIdx = (palIdx + 1) % PALETTES.length; while (PALETTES[palIdx].hidden);
+    try { localStorage.setItem('nightbloom-palette', PALETTES[palIdx].key); } catch (_) {}
+    showPalette();
+    Sound.start();
+    toast.textContent = PALETTES[palIdx].name;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+  });
+
   // Dim the buttons once they've been seen for a minute.
   setTimeout(() => document.body.classList.add('dim'), ICON_DIM_AFTER);
+  setTimeout(() => document.body.classList.add('dim-settled'), ICON_DIM_AFTER + 3500); // (after the slow first fade)
+
+  // Buttons light up for a moment when touched or clicked, and while a mouse
+  // is over them (see .lit and .hover in index.html)
+  for (const btn of [palBtn, muteBtn, fsBtn]) {
+    let litTimer = 0;
+    btn.addEventListener('pointerdown', () => { clearTimeout(litTimer); btn.classList.add('lit'); });
+    const off = () => { clearTimeout(litTimer); litTimer = setTimeout(() => btn.classList.remove('lit'), 350); };
+    btn.addEventListener('pointerup', off);
+    btn.addEventListener('pointercancel', off);
+    btn.addEventListener('pointerleave', off);
+    // Hover, for a mouse or pen only (a touch has no hover, and :hover sticks after a tap)
+    btn.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') btn.classList.add('hover'); });
+    btn.addEventListener('pointerleave', () => btn.classList.remove('hover'));
+    // (keyboard: Enter or Space, or the M / F / P keys, which click it)
+    btn.addEventListener('click', () => { if (!btn.classList.contains('lit')) { btn.classList.add('lit'); off(); } });
+  }
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') muteBtn.click();
     if (e.key === 'f' || e.key === 'F') toggleFS();
     if (e.key === 'c' || e.key === 'C') clearAll();
+    if (e.key === 'p' || e.key === 'P') palBtn.click();
   });
 
   function clearAll() {
@@ -846,7 +935,7 @@
     p.wasStill = still;
     // Color drifts through the spectrum as you paint.
     p.hue = (p.hue + dt * 0.02 + dist * 0.06) % 1;
-    p.color = hsv(p.hue, p.sat, p.val);
+    p.color = paint(p.hue, p.sat, p.val);
 
     const u = splat.u;
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
@@ -924,7 +1013,7 @@
     }
     s.pts.push([s.x, s.y]);
     s.hue = (s.hue + dt * 0.12) % 1;
-    s.color = hsv(s.hue, s.sat, s.val);
+    s.color = paint(s.hue, s.sat, s.val);
     s.r = s.r0 * (0.35 + 0.65 * f) * (1 + 0.3 * Math.sin(s.age * 31 + s.seed)); // (twinkles)
     const u = splat.u;
     gl.uniform1f(u.rA, s.r); gl.uniform1f(u.rB, s.r);

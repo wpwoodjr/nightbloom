@@ -4,7 +4,7 @@
 'use strict';
 
 const Sound = (() => {
-  let ctx = null, master, padBus, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
+  let ctx = null, master, padBus, tanBus, gtrBus, gtrTone, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
   let started = false, muted = false;
   const VOLUME = 0.55;
   // When nobody is painting, the music gives way to rustling leaves until the
@@ -27,24 +27,103 @@ const Sound = (() => {
 
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
 
-  // D major pentatonic, which sits gently over every chord below.
+  // One key per night palette (main.js PALETTES): a five-note scale for the
+  // melody and touch tones (`root`: its tonic as a MIDI note; `scale`: its
+  // steps, a major pentatonic unless given), which sits gently over every
+  // chord of its set.
+  const KEYS = {
+    spectrum: { root: 62, chords: [ // D major
+      [38, 50, 57, 64, 66, 69],  // D  add9
+      [35, 47, 54, 61, 62, 66],  // Bm add9
+      [31, 43, 50, 57, 59, 66],  // G  maj7
+      [33, 45, 52, 57, 61, 64],  // A  sus-ish
+      [40, 52, 59, 62, 66, 71],  // Em9
+    ] },
+    // Japanese in scale on E (E F A B C: hushed, wistful), over chords from
+    // E Phrygian, which has the same notes plus G and D (no F#, which rubbed
+    // against the scale's F)
+    moonlight: { root: 64, scale: [0, 1, 5, 7, 8], chords: [
+      [40, 52, 59, 62, 67, 71],  // Em7
+      [41, 53, 60, 64, 69, 72],  // F  maj7
+      [33, 45, 52, 55, 59, 60],  // Am9
+      [38, 50, 57, 60, 65, 69],  // Dm7
+      [40, 52, 57, 59, 64, 69],  // E  sus4
+    ] },
+    embers: { root: 65, chords: [ // F major, warm and low
+      [41, 53, 60, 64, 67, 69],  // F  maj9
+      [38, 50, 57, 60, 64, 65],  // Dm9
+      [34, 46, 53, 60, 62, 65],  // Bb add9
+      [36, 48, 55, 60, 65, 67],  // C  sus4
+      [33, 45, 52, 55, 60, 64],  // Am7
+    ] },
+    // A Lydian (A B C# D# E F# G#: major with a raised 4th, floating). The
+    // tones are its five-note core: A C# D# E G#, the raised 4th and major 7th
+    // around the triad. The chords keep returning to A, so the D# is heard
+    // against A, not as part of E major.
+    aurora: { root: 69, scale: [0, 4, 6, 7, 11], chords: [
+      [33, 45, 52, 56, 61, 63],  // A  maj7#11
+      [33, 47, 54, 59, 63, 66],  // B/A (Lydian's major II over the root)
+      [42, 54, 61, 64, 68, 69],  // F#m9
+      [33, 45, 52, 59, 61, 68],  // A  maj9
+      [37, 49, 56, 59, 64, 68],  // C#m7
+    ] },
+    // Hawaiian slack key in Taro Patch (open G: D G D G B D). The chords are
+    // that tuning's shapes (open, and barred at the 5th and 7th frets), on the
+    // pad with the usual bells. voice: 'bell', or 'guitar' to play them on a
+    // plucked steel string (see below): an alternating thumb bass and picked
+    // treble strings over a quieter pad, and touch tones and chimes as guitar
+    // notes too. tones: 'chord': touch tones, painting chimes and flicks use
+    // the notes of the chord that's playing (the others use the key's scale).
+    taropatch: { root: 67, voice: 'bell', tones: 'chord', chords: [
+      [38, 43, 50, 55, 59, 62],  // G  (open strings)
+      [43, 48, 55, 60, 64, 67],  // C  (barred at the 5th fret)
+      [38, 43, 50, 55, 59, 64],  // G6 (open, a Wahine touch)
+      [45, 50, 57, 62, 66, 69],  // D  (barred at the 7th fret)
+      [40, 47, 52, 55, 59, 64],  // Em
+    ] },
+    // Raga Malkauns, a late-night raga: Sa ga ma dha ni (D F G Bb C on D), no
+    // Re or Pa. Instead of chord changes, a drone on Sa and Ma (as a tanpura is
+    // tuned for it), each "chord" adding one or two of the raga's notes.
+    // drone: 'tanpura' (plucked, see below; it replaces the pad, and the
+    // chords then only pick the ambient chimes' notes) or 'pad' (these chords
+    // on the pad). tarab: sympathetic strings tuned to the raga, as on a sarod
+    // (see below); off for now, to try them again add
+    //   tarab: [62, 65, 67, 70, 72, 74, 77, 79, 82, 84, 86],
+    malkauns: { root: 62, scale: [0, 3, 5, 8, 10], drone: 'tanpura', chords: [
+      [38, 50, 55, 62, 67, 74],  // Sa Ma drone
+      [38, 50, 55, 62, 65, 67],  // + ga
+      [38, 50, 55, 58, 62, 67],  // + dha
+      [38, 50, 55, 62, 67, 72],  // + ni
+      [38, 50, 53, 55, 62, 70],  // + ga, dha
+    ] },
+  };
   const PENTA = [0, 2, 4, 7, 9];
-  const scale = (lo, hi) => {
+  const scale = (root, steps, lo, hi) => {
     const out = [];
-    for (let m = lo; m <= hi; m++) if (PENTA.includes(((m - 62) % 12 + 12) % 12)) out.push(m);
+    for (let m = lo; m <= hi; m++) if (steps.includes(((m - root) % 12 + 12) % 12)) out.push(m);
     return out;
   };
-  const TOUCH_SCALE = scale(45, 86);  // touch tones, chosen by color
-  const MELODY_SCALE = scale(62, 88); // chimes while painting, chosen by height
-
-  const CHORDS = [
-    [38, 50, 57, 64, 66, 69],  // D  add9
-    [35, 47, 54, 61, 62, 66],  // Bm add9
-    [31, 43, 50, 57, 59, 66],  // G  maj7
-    [33, 45, 52, 57, 61, 64],  // A  sus-ish
-    [40, 52, 59, 62, 66, 71],  // Em9
-  ];
-  let chordIdx = 0;
+  let CHORDS, TOUCH_SCALE, MELODY_SCALE, keyName = '', KEY = null;
+  let chordIdx = 0, chordTimer = 0, chordVoices = [];
+  let STEPS = 5; // notes per octave in TOUCH_SCALE
+  function useScale(root, steps) {
+    TOUCH_SCALE = scale(root, steps, 45, 86);  // touch tones, chosen by color
+    MELODY_SCALE = scale(root, steps, 62, 88); // chimes while painting, chosen by height
+    STEPS = steps.length;
+  }
+  function useKey(name) {
+    const k = KEYS[name] || KEYS.spectrum;
+    CHORDS = k.chords;
+    keyName = name;
+    KEY = k;
+    if (k.tones === 'chord') useChordTones(k.chords[0]);
+    else useScale(k.root, k.scale || PENTA);
+  }
+  // The tones follow the chord: its notes (pitch classes) in every octave
+  function useChordTones(chord) {
+    useScale(0, [...new Set(chord.map((m) => m % 12))]);
+  }
+  useKey('spectrum');
 
   function impulse(seconds, decay) {
     const len = Math.floor(ctx.sampleRate * seconds);
@@ -106,9 +185,24 @@ const Sound = (() => {
     padBus.connect(padLP);
     padLP.connect(master);
     const padSend = ctx.createGain(); padSend.gain.value = 0.7; padLP.connect(padSend).connect(reverbIn);
+    // Tanpura (malkauns): its own bus, not the pad's lowpass, which would take
+    // away the bridge's buzz. Its level follows the pad's (setPad).
+    tanBus = ctx.createGain(); tanBus.gain.value = 0;
+    // (a gentle roll-off: the recording loses ~7 dB by 1.5-3 kHz, ~22 by 3-5 kHz)
+    const tanLP = ctx.createBiquadFilter(); tanLP.type = 'lowpass'; tanLP.frequency.value = 2800; tanLP.Q.value = 0.5;
+    tanBus.connect(tanLP).connect(master);
+    const tanSend = ctx.createGain(); tanSend.gain.value = 0.35; tanLP.connect(tanSend).connect(reverbIn);
 
     chimeBus = ctx.createGain(); chimeBus.gain.value = 0.5;
     chimeBus.connect(master); chimeBus.connect(reverbIn); chimeBus.connect(delayIn);
+    // Guitar (taro patch): the accompaniment's bus follows the pad's level
+    // (setPad); notes played by touch go through gtrTone to the chimes' bus.
+    gtrTone = ctx.createBiquadFilter(); gtrTone.type = 'lowpass'; gtrTone.frequency.value = 4500; gtrTone.Q.value = 0.5;
+    gtrTone.connect(chimeBus);
+    gtrBus = ctx.createGain(); gtrBus.gain.value = 0;
+    const gtrLP = ctx.createBiquadFilter(); gtrLP.type = 'lowpass'; gtrLP.frequency.value = 4000; gtrLP.Q.value = 0.5;
+    gtrBus.connect(gtrLP).connect(master);
+    const gtrSend = ctx.createGain(); gtrSend.gain.value = 0.4; gtrLP.connect(gtrSend).connect(reverbIn);
 
     // Brush "breath": band-passed noise whose level follows painting speed.
     const nbuf = noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -149,9 +243,11 @@ const Sound = (() => {
     if (ctx.state === 'suspended' && !muted) ctx.resume();
     if (started) return;
     started = true;
-    padBus.gain.setTargetAtTime(PAD_LEVEL, ctx.currentTime, 2.5); // slow fade in
+    setPad(PAD_LEVEL, 2.5); // slow fade in
     lastActive = ctx.currentTime;
     chordLoop();
+    startTanpura();
+    setTarab();
     setTimeout(ambientChime, 4000);
     setInterval(idleTick, 250);
   }
@@ -224,7 +320,7 @@ const Sound = (() => {
       // Drift into the leaves slowly. When a finger lands, the music swells back
       // fairly soon while the leaves fade out gently over several seconds.
       const into = s > idleWas;
-      padBus.gain.setTargetAtTime(PAD_LEVEL * (1 - (1 - IDLE_PAD) * s), now, into ? 3 : 1.2);
+      setPad(PAD_LEVEL * (1 - (1 - IDLE_PAD) * s), into ? 3 : 1.2);
       if (leaves) leaves.level.gain.setTargetAtTime(LEAVES_LEVEL * s, now, into ? 3 : LEAVES_FADE_OUT);
       idleWas = s;
     }
@@ -237,11 +333,260 @@ const Sound = (() => {
     }
   }
 
-  function playChord(notes, hold) {
+  function setPad(level, tc) {
+    padBus.gain.setTargetAtTime(level, ctx.currentTime, tc);
+    tanBus.gain.setTargetAtTime(level * TANPURA_LEVEL, ctx.currentTime, tc);
+    gtrBus.gain.setTargetAtTime(level * GUITAR_LEVEL, ctx.currentTime, tc);
+  }
+
+  // ---- plucked steel string (taro patch) ---------------------------------------
+  // Karplus-Strong: a burst of noise circulating in a delay one period long,
+  // averaged each time round, so the highs die first, like a real string. Each
+  // pitch is computed once (3.5 s at 22.05 kHz, ~300 KB) the first time it's
+  // played, then replayed from the buffer, which is cheap.
+  const GUITAR_LEVEL = 5;   // accompaniment, relative to the pad's level (measured: ~4 dB under a full pad, with a half-level pad under it)
+  const GUITAR_CHIME = 1.6; // touch tones and chimes, relative to the bells (measured: ~3 dB under them on average; a pluck dies sooner)
+  const ksCache = new Map();
+  function stringBuffer(midi) {
+    let buf = ksCache.get(midi);
+    if (buf) return buf;
+    const sr = 22050, f = mtof(midi), len = Math.floor(sr * 3.5);
+    buf = ctx.createBuffer(1, len, sr);
+    const y = buf.getChannelData(0);
+    // The loop's damping filter, (1 - S)·now + S·before: a plain average
+    // (S = 0.5) also damped high strings' fundamentals (at this sample rate a
+    // G5 lost ~40 dB in a second), so S shrinks with pitch to keep that loss
+    // near 3 dB/s, and high strings stay brighter, as on a guitar.
+    const w = 2 * Math.PI * f / sr;
+    const k = Math.min(0.25, 3 / (8.686 * f * (1 - Math.cos(w))));
+    const S = (1 - Math.sqrt(1 - 4 * k)) / 2;
+    // Loop delay = one period: N samples, plus the damping filter's delay, plus
+    // an all-pass for the fraction left (linear interpolation for it also cut
+    // the highs, up to twice as much at some pitches, which then died early).
+    // Both delays are taken at the string's own pitch: their low-pitch values
+    // (S and the fraction) left high strings up to 20 cents out.
+    const pdF = Math.atan2(S * Math.sin(w), 1 - S + S * Math.cos(w)) / w;
+    const N = Math.floor(sr / f - pdF - 0.1), want = sr / f - pdF - N;
+    const pdAP = (c) => -Math.atan2(-(1 - c * c) * Math.sin(w), 2 * c + (1 + c * c) * Math.cos(w)) / w;
+    let lo = -0.99, hi = 0.99, C = 0;
+    for (let i = 0; i < 40; i++) { C = (lo + hi) / 2; if (pdAP(C) > want) lo = C; else hi = C; }
+    const T60 = 7 + 9 * Math.pow(0.5, (midi - 40) / 12); // (s) low strings ring longer
+    const rho = Math.pow(10, -3 / (T60 * f));
+    // The pluck: one period of softened noise, minus a delayed copy (plucked a
+    // fifth of the way along the string, which hollows out some overtones)
+    const P = Math.max(2, Math.ceil(sr / f)), ex = new Float32Array(P);
+    for (let n = 0, lp = 0; n < P; n++) { lp += 0.55 * ((Math.random() * 2 - 1) - lp); ex[n] = lp; }
+    const q = Math.max(1, Math.round(P * 0.2));
+    for (let n = P - 1; n >= q; n--) ex[n] -= ex[n - q];
+    const at = (i) => (i >= 0 ? y[i] : 0);
+    let peak = 0, zPrev = 0;
+    for (let n = 0; n < len; n++) {
+      const z = (n < P ? ex[n] : 0) + rho * ((1 - S) * at(n - N) + S * at(n - N - 1));
+      y[n] = C * z + zPrev - C * at(n - 1);
+      zPrev = z;
+      peak = Math.max(peak, Math.abs(y[n]));
+    }
+    const fade = Math.floor(sr * 0.3);
+    for (let n = 0; n < len; n++) y[n] = y[n] / peak * (n > len - fade ? (len - n) / fade : 1);
+    ksCache.set(midi, buf);
+    return buf;
+  }
+  // One note at time t into `dest`. Tracked notes (the accompaniment) fade
+  // out on a palette change, like the pad's chords.
+  function pluckString(midi, vel, pan, t, dest, track) {
+    const src = ctx.createBufferSource(); src.buffer = stringBuffer(midi);
+    src.detune.value = (Math.random() - 0.5) * 6;
+    const g = ctx.createGain(); g.gain.value = vel;
+    src.connect(g).connect(panner(pan)).connect(dest);
+    src.start(t);
+    if (track) chordVoices.push({ g, end: t + 3.5 });
+  }
+  // Slack key over one chord: a slow rolled strum, then the thumb alternating
+  // between two bass strings on the beat while the fingers pick the treble
+  // strings between (sometimes resting), until the next chord.
+  function slackKey(notes, hold) {
+    const t0 = ctx.currentTime + 0.05, step = 0.34; // (eighth notes, unhurried)
+    notes.forEach((m, i) => pluckString(m, 0.05, (i / 5) * 0.8 - 0.4, t0 + i * 0.03, gtrBus, true));
+    const bass = [notes[1], notes[2]], treble = notes.slice(3);
+    for (let k = 4, t = t0 + 4 * step; t < t0 + hold - 0.1; k++, t += step) {
+      const jitter = (Math.random() - 0.5) * 0.015;
+      if (k % 2 === 0) pluckString(bass[(k / 2) % 2], 0.075 + Math.random() * 0.02, -0.25, t + jitter, gtrBus, true);
+      else if (Math.random() < 0.75) {
+        const m = treble[[1, 0, 2, 0][((k - 1) / 2) % 4]];
+        pluckString(m, 0.04 + Math.random() * 0.025, 0.3, t + jitter, gtrBus, true);
+      }
+    }
+  }
+
+  // ---- tanpura ---------------------------------------------------------------
+  // The drone for malkauns, in place of the pad: four strings plucked in turn,
+  // over and over (Ma, Sa, Sa, low Sa: tuned to Ma, since Malkauns has no Pa).
+  // A tanpura's flat bridge (jawari) makes each string buzz, and it's heard as
+  // one continuous, shimmering drone, not as plucks: the strings are stroked
+  // softly, ring a long time and follow each other evenly. Matched against a
+  // recorded tanpura (a 30-minute practice track): its overtones and a grainy
+  // sizzle between them stay up the whole time, no single pluck stands out in
+  // the treble, the level moves only ~5 dB, and a round takes ~3.7 s. So:
+  //  - the buzz is a broad resonance high in the overtones that drifts slowly
+  //    over the ring (sweeping it up from each pluck made every pluck a bright
+  //    bloom: a pulse at each one, which is what sounded plucked)
+  //  - sizzle: noise multiplied by the string's own wave, so it buzzes in time
+  //    with it, from the mids up
+  //  - the treble rolls off gently (the recording's does, ~9 dB more than a
+  //    first try's)
+  //  - swells: the buzz rises and falls slowly (over 1 to 10 s; three slow
+  //    wobbles shared by all the strings), as the recording's treble does
+  //    (~20% that slowly, little faster flicker)
+  //  - a soft 0.25 s stroke and a long ring
+  const TANPURA_LEVEL = 3.5; // (relative to the pad: the band-pass leaves little; measured to sit ~4 dB under the pad's level)
+  const TANPURA_STRINGS = [43, 50, 50, 38]; // (G2 D3 D3 D2: a man's tanpura, Sa near D3 with the low string below; an octave up lacked the recording's bass)
+  const TANPURA_STEP = 0.92; // (s) between plucks: a round of four in ~3.7 s
+  const TANPURA_RING = 13;   // (s) how long each string sounds
+  const TANPURA_SIZZLE = 0.27; // (measured: the recording's floor between the overtones is ~20 dB under them)
+  let tanWave = null, tanShimmer = null, tanTimer = 0, tanNext = 0;
+  function tanpuraShimmer() {
+    const g = ctx.createGain(); // (sums the wobbles; at gain 0 it silenced them)
+    for (const [hz, depth] of [[0.13, 0.3], [0.37, 0.25], [0.9, 0.15]]) {
+      const o = ctx.createOscillator(); o.frequency.value = hz;
+      const d = ctx.createGain(); d.gain.value = depth;
+      o.connect(d).connect(g); o.start();
+    }
+    return g; // (connected to each pluck's buzz level; stops with the page)
+  }
+  function tanpuraWave() {
+    const n = 64, re = new Float32Array(n), im = new Float32Array(n);
+    for (let k = 1; k < n; k++) im[k] = Math.pow(k, -0.7) * (k % 2 ? 1 : 0.85);
+    return ctx.createPeriodicWave(re, im);
+  }
+  function pluck(m, t, vel, pan) {
+    const f = mtof(m), len = TANPURA_RING;
+    const sum = ctx.createGain(); sum.gain.value = 0.5;
+    for (const c of [-3, 3]) {
+      const o = ctx.createOscillator(); o.setPeriodicWave(tanWave);
+      o.frequency.value = f; o.detune.value = c + (Math.random() - 0.5) * 2;
+      o.connect(sum); o.start(t); o.stop(t + len + 0.6);
+    }
+    // Jawari: a broad resonance high in the overtones, drifting slowly
+    const buzz = ctx.createBiquadFilter(); buzz.type = 'bandpass'; buzz.Q.value = 2;
+    const b0 = 1700 + Math.random() * 700; // (Hz: where the recording's buzz sits, whatever the string)
+    buzz.frequency.setValueAtTime(b0, t);
+    buzz.frequency.linearRampToValueAtTime(b0 * (0.75 + Math.random() * 0.2), t + len * 0.5);
+    buzz.frequency.linearRampToValueAtTime(b0 * (0.9 + Math.random() * 0.25), t + len);
+    const bg = ctx.createGain(); bg.gain.value = 1;
+    const sh = ctx.createGain(); sh.gain.value = 1; tanShimmer.connect(sh).connect(bg.gain); // (1 ± ~0.6)
+    // Body: the string's lower partials
+    const body = ctx.createBiquadFilter(); body.type = 'lowpass'; body.frequency.value = f * 4; body.Q.value = 0.5;
+    // Sizzle: noise times the string's wave, high-passed
+    const nz = ctx.createBufferSource(); nz.buffer = noiseBuf; nz.loop = true;
+    nz.loopStart = Math.random(); nz.loopEnd = nz.loopStart + 1;
+    const mod = ctx.createGain(); mod.gain.value = 0; sum.connect(mod.gain);
+    const nzHP = ctx.createBiquadFilter(); nzHP.type = 'highpass'; nzHP.frequency.value = 500; // (the recording's floor reaches the mids)
+    const nzG = ctx.createGain(); nzG.gain.value = TANPURA_SIZZLE;
+    nz.connect(mod).connect(nzHP).connect(nzG);
+    nz.start(t, nz.loopStart); nz.stop(t + len + 0.6);
+    // A soft stroke, then a long, slow fade
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(vel, t + 0.25);
+    env.gain.setTargetAtTime(0, t + 0.25, 4.5);
+    env.gain.setTargetAtTime(0, t + len, 0.15);
+    sum.connect(buzz).connect(bg).connect(env);
+    sum.connect(body).connect(env);
+    nzG.connect(env);
+    env.connect(panner(pan)).connect(tanBus);
+  }
+  // A round of the four strings, scheduled ahead on the audio clock and
+  // following straight on from the last. Like the chords, skipped while the
+  // context sleeps (screen off, muted).
+  function tanpuraLoop() {
+    if (KEY.drone !== 'tanpura') { tanTimer = 0; return; }
+    if (ctx.state === 'running') {
+      if (!tanWave) { tanWave = tanpuraWave(); tanShimmer = tanpuraShimmer(); }
+      const now = ctx.currentTime;
+      let t = Math.max(now + 0.05, tanNext);
+      TANPURA_STRINGS.forEach((m, i) => {
+        pluck(m, t, i === 3 ? 0.11 : 0.08, [-0.25, 0.1, 0.2, -0.1][i]);
+        t += TANPURA_STEP + (Math.random() - 0.5) * 0.08;
+      });
+      tanNext = t;
+      tanTimer = setTimeout(tanpuraLoop, (tanNext - now - 0.3) * 1000);
+    } else tanTimer = setTimeout(tanpuraLoop, 1000);
+  }
+  function startTanpura() {
+    if (tanTimer || KEY.drone !== 'tanpura' || !started) return;
+    tanNext = 0;
+    tanpuraLoop();
+  }
+
+  // ---- sympathetic strings (tarab) ---------------------------------------------
+  // As on a sarod: strings tuned to the raga's notes that nobody plucks. A note
+  // that matches one (or an octave of it, or one of its overtones) sets it
+  // ringing: a soft metallic halo that swells a moment after the note and dies
+  // away slowly. Each string is one always-running voice whose level is
+  // nudged up when excited, so a flurry of notes re-excites the same strings
+  // instead of piling up new voices. Built while the key has them, stopped
+  // when it changes.
+  const TARAB_LEVEL = 0.14;      // relative to the note that excites it (measured: the halo ~8 dB under the notes)
+  const TARAB_DECAY = 1.6;       // time constant (s) of the ring dying away
+  // How strongly a string responds to a note `d` semitones below it (its
+  // overtones and the note's line up)
+  const TARAB_RESPONSE = { 0: 1, 12: 0.45, 19: 0.25, 24: 0.2, '-12': 0.35, '-19': 0.15, '-24': 0.15 };
+  let tarab = null;
+  function setTarab() {
+    const want = started && ctx && KEY.tarab ? KEY.tarab : null;
+    if (tarab && tarab.notes === want) return;
+    if (tarab) { // let the ringing die away, then stop
+      const t = ctx.currentTime, old = tarab;
+      old.out.gain.setTargetAtTime(0, t, 0.8);
+      for (const v of old.voices) for (const o of v.oscs) o.stop(t + 5);
+      tarab = null;
+    }
+    if (!want) return;
+    const wave = (() => {
+      const n = 8, re = new Float32Array(n), im = new Float32Array(n);
+      [0, 1, 0.45, 0.3, 0.18, 0.12, 0.07, 0.05].forEach((a, k) => { im[k] = a; });
+      return ctx.createPeriodicWave(re, im);
+    })();
+    const out = ctx.createGain(); out.gain.value = 1;
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 250;
+    out.connect(hp); hp.connect(master);
+    const send = ctx.createGain(); send.gain.value = 0.6; hp.connect(send).connect(reverbIn);
+    const voices = want.map((m, i) => {
+      const g = ctx.createGain(); g.gain.value = 0;
+      g.connect(panner((i / (want.length - 1)) * 1.3 - 0.65)).connect(out);
+      // two slightly detuned copies: the slow beating of a metal string
+      const oscs = [-2.5, 2.5].map((c) => {
+        const o = ctx.createOscillator(); o.setPeriodicWave(wave);
+        o.frequency.value = mtof(m); o.detune.value = c;
+        const a = ctx.createGain(); a.gain.value = 0.5;
+        o.connect(a).connect(g); o.start();
+        return o;
+      });
+      return { m, g, oscs };
+    });
+    tarab = { notes: want, out, voices };
+  }
+  function sympathy(midi, vel, t) {
+    if (!tarab) return;
+    for (const v of tarab.voices) {
+      const r = TARAB_RESPONSE[v.m - midi];
+      if (!r) continue;
+      const peak = Math.min(0.12, vel * TARAB_LEVEL * r + v.g.gain.value * 0.6);
+      const p = v.g.gain;
+      p.cancelScheduledValues(t);
+      p.setValueAtTime(p.value, t);
+      p.setTargetAtTime(peak, t, 0.09 + Math.random() * 0.06); // swells a moment after the note
+      p.setTargetAtTime(0, t + 0.3, TARAB_DECAY);
+    }
+  }
+
+  function playChord(notes, hold, scale = 1) {
     const t = ctx.currentTime + 0.05;
-    const level = 0.45 / notes.length;
+    const level = 0.45 / notes.length * scale;
+    chordVoices = chordVoices.filter((v) => v.end > ctx.currentTime);
     notes.forEach((m, i) => {
       const g = ctx.createGain();
+      chordVoices.push({ g, end: t + hold + 8 });
       g.gain.setValueAtTime(0, t);
       g.gain.linearRampToValueAtTime(level, t + 5);
       g.gain.setValueAtTime(level, t + hold);
@@ -264,16 +609,41 @@ const Sound = (() => {
   // then would all start together on resume: dozens of voices at once, which
   // crackled on a Googlebook. So skip them, and check again shortly.
   function chordLoop() {
-    if (ctx.state !== 'running') { setTimeout(chordLoop, 1000); return; }
+    if (ctx.state !== 'running') { chordTimer = setTimeout(chordLoop, 1000); return; }
     const hold = 14 + Math.random() * 6;
-    playChord(CHORDS[chordIdx], hold);
+    if (KEY.tones === 'chord') useChordTones(CHORDS[chordIdx]);
+    if (KEY.voice === 'guitar') { playChord(CHORDS[chordIdx], hold, 0.5); slackKey(CHORDS[chordIdx], hold); }
+    else if (KEY.drone !== 'tanpura') playChord(CHORDS[chordIdx], hold); // (a tanpura is the drone instead)
     chordIdx = (chordIdx + 1 + (Math.random() < 0.3 ? 1 : 0)) % CHORDS.length;
-    setTimeout(chordLoop, hold * 1000);
+    chordTimer = setTimeout(chordLoop, hold * 1000);
+  }
+
+  // A new palette: its key at once. The chord that's playing fades out over a
+  // few seconds as the new key's first chord fades in (a long crossfade, like
+  // the usual chord changes, only sooner).
+  function setPalette(name) {
+    if (name === keyName) return;
+    useKey(name);
+    chordIdx = 0;
+    if (!started || !ctx) return; // (chords start from the new key on the first touch)
+    const now = ctx.currentTime;
+    for (const v of chordVoices) {
+      if (v.end <= now) continue;
+      v.g.gain.cancelScheduledValues(now);
+      v.g.gain.setValueAtTime(v.g.gain.value, now);
+      v.g.gain.setTargetAtTime(0, now, 1.5);
+    }
+    chordVoices = [];
+    clearTimeout(chordTimer);
+    chordLoop();
+    startTanpura(); // (to a tanpura key; away, its loop ends itself)
+    setTarab();
   }
 
   // FM bell. brightness 0..1 controls how glassy the attack is.
   function chime(midi, vel, pan, brightness = 0.5, length = 4, delay = 0) {
     if (!started) return;
+    if (KEY.voice === 'guitar') { pluckString(midi, vel * GUITAR_CHIME, pan, ctx.currentTime + 0.01 + delay, gtrTone); return; }
     const t = ctx.currentTime + 0.01 + delay, f = mtof(midi);
     const car = ctx.createOscillator(); car.frequency.value = f;
     const mod = ctx.createOscillator(); mod.frequency.value = f * 3.5;
@@ -287,6 +657,7 @@ const Sound = (() => {
     env.gain.exponentialRampToValueAtTime(0.0001, t + length);
     car.connect(env).connect(panner(pan)).connect(chimeBus);
     car.start(t); mod.start(t); car.stop(t + length + 0.1); mod.stop(t + length + 0.1);
+    sympathy(midi, vel, t);
   }
 
   function ambientChime() {
@@ -309,10 +680,10 @@ const Sound = (() => {
     // all play together on unmute.)
     if (!started || muted) return;
     const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]; // ~0.1..1
-    const octaves = Math.floor(TOUCH_SCALE.length / 5);
+    const octaves = Math.floor(TOUCH_SCALE.length / STEPS);
     const oct = Math.min(octaves - 1, Math.floor(Math.max(0, (lum - 0.08) / 0.92) * octaves));
-    const degree = Math.floor(((hue % 1) + 1) % 1 * 5);
-    const midi = TOUCH_SCALE[Math.min(TOUCH_SCALE.length - 1, oct * 5 + degree)];
+    const degree = Math.floor(((hue % 1) + 1) % 1 * STEPS);
+    const midi = TOUCH_SCALE[Math.min(TOUCH_SCALE.length - 1, oct * STEPS + degree)];
     const pan = x * 1.6 - 0.8;
     const vel = 0.1 + 0.06 * (1 - lum); // low notes a touch louder so they're heard
     chime(midi, vel, pan, 0.15 + 0.45 * sat, 3 + 2 * (1 - lum));
@@ -384,5 +755,5 @@ const Sound = (() => {
     return muted;
   }
 
-  return { start, touch, flick, bounce, update, toggleMute, get muted() { return muted; } };
+  return { start, touch, flick, bounce, update, toggleMute, setPalette, get muted() { return muted; } };
 })();
