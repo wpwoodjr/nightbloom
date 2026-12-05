@@ -60,9 +60,14 @@
   }
   @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
   @keyframes breathe { 0%,100% { opacity: 1 } 50% { opacity: .6 } }
+  /* The buttons sit in a row at the top right; a hidden one (fullscreen where
+     it can't work) closes up instead of leaving a gap */
+  #buttons {
+    position: fixed; z-index: 2; display: flex; gap: 12px;
+    top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right));
+  }
   #mute, #fs, #palette {
-    position: fixed; top: max(14px, env(safe-area-inset-top));
-    width: 52px; height: 52px; padding: 0; cursor: pointer; z-index: 2;
+    flex: none; width: 52px; height: 52px; padding: 0; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
     border: 1px solid rgba(255,255,255,.18); border-radius: 50%;
     background: rgba(255,255,255,.07); color: rgba(255,255,255,.7);
@@ -91,9 +96,6 @@
     box-shadow: 0 0 12px rgba(255,255,255,.25);
     transition: color .15s, background .15s, border-color .15s, box-shadow .15s, transform .15s, opacity .15s;
   }
-  #fs { right: max(14px, env(safe-area-inset-right)); }
-  #mute { right: calc(max(14px, env(safe-area-inset-right)) + 64px); }
-  #palette { right: calc(max(14px, env(safe-area-inset-right)) + 128px); }
   #palette span {
     width: 22px; height: 22px; border-radius: 50%; background: var(--swatch, #888);
     opacity: .8; box-shadow: 0 0 8px rgba(255,255,255,.15); transition: opacity .5s, box-shadow .5s;
@@ -124,13 +126,9 @@
   <div id="prompt">touch to paint<small>sound on</small></div>
   <div id="palname"><span></span> palette</div>
 </div>
-<button id="fs" aria-label="Toggle fullscreen" title="Fullscreen (F)">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>
-  </svg>
-</button>
-<button id="palette" aria-label="Palette" title="Palette (P)"><span></span></button>
 <div id="toast"></div>
+<div id="buttons">
+<button id="palette" aria-label="Palette" title="Palette (P)"><span></span></button>
 <button id="mute" aria-label="Toggle sound" title="Toggle sound (M)">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" fill-opacity=".25"/>
@@ -138,6 +136,12 @@
     <path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/>
   </svg>
 </button>
+<button id="fs" aria-label="Toggle fullscreen" title="Fullscreen (F)">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path class="enter" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>
+  </svg>
+</button>
+</div>
 <script src="audio.js"></script>
 <script src="main.js"></script>
 <script>
