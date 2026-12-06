@@ -85,7 +85,9 @@
   // a phone and made the drift worse).
   const FLOW_GLSL = `
     // Integer hash, kept to well-defined operations: non-negative before the
-    // int->uint conversion, and only 24 bits converted to float.
+    // int->uint conversion, and only 24 bits converted to float. Needs highp
+    // int: at mediump (16 bits on some GPUs) it overflowed to a near-constant
+    // and the flow stopped swirling (a Chromebook).
     float ihash(vec2 p){
       uvec2 q = uvec2(ivec2(p) + 65536) * uvec2(1597334673u, 3812015801u);
       return float(((q.x ^ q.y) * 1597334673u) >> 8u) * (1./16777215.);
@@ -111,7 +113,7 @@
   // x*.5+.5 so they also fit 8-bit targets.
   const CELLS = 32;
   const FLOWCELLS_FS = `#version 300 es
-    precision highp float;
+    precision highp float; precision highp int; // (int defaults to mediump: 16 bits on some GPUs)
     out vec4 o;
     uniform sampler2D paint;
     uniform vec2 center;
@@ -127,7 +129,7 @@
       o = vec4(flowAt(p, time)*.5 + .5, w, 1.);
     }`;
   const FLOWMEAN_FS = `#version 300 es
-    precision highp float;
+    precision highp float; precision highp int; // (int defaults to mediump: 16 bits on some GPUs)
     out vec4 o;
     uniform sampler2D cells;
     void main(){
@@ -144,7 +146,7 @@
     void main(){ uv = pos*.5+.5; gl_Position = vec4(pos, 0., 1.); }`;
 
   const FEEDBACK_FS = `#version 300 es
-    precision highp float;
+    precision highp float; precision highp int; // (int defaults to mediump: 16 bits on some GPUs)
     in vec2 uv; out vec4 o;
     uniform sampler2D prev;
     uniform vec2 res, center;
@@ -179,7 +181,7 @@
     }`;
 
   const SPLAT_FS = `#version 300 es
-    precision highp float;
+    precision highp float; precision highp int; // (int defaults to mediump: 16 bits on some GPUs)
     in vec2 uv; out vec4 o;
     uniform vec2 res, a, b, dirS; // dirS: the brush's smoothed direction of travel
     // rA, washA: the brush at the segment's start (a); rB, washB: at its end (b)
@@ -349,7 +351,7 @@
     }`;
 
   const DISPLAY_FS = `#version 300 es
-    precision highp float;
+    precision highp float; precision highp int; // (int defaults to mediump: 16 bits on some GPUs)
     in vec2 uv; out vec4 o;
     uniform sampler2D sim;
     uniform vec2 res;
