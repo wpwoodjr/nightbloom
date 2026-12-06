@@ -253,7 +253,7 @@ const Sound = (() => {
     }
     const t = (performance.now() / 1000).toFixed(2);
     const act = navigator.userActivation ? (navigator.userActivation.isActive ? ' gesture' : ' no-gesture') : '';
-    debugEl.textContent = (debugEl.textContent + `\n${t} ${msg}${act}`).split('\n').slice(-16).join('\n');
+    debugEl.textContent = (debugEl.textContent + `\n${t} ${msg}${act}`).split('\n').slice(-40).join('\n');
   }
 
   function start(why) {
