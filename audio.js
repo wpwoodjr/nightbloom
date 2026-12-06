@@ -97,6 +97,10 @@ const Sound = (() => {
       [38, 50, 53, 55, 62, 70],  // + ga, dha
     ] },
   };
+  // Taro patch 2: taro patch with every note on the plucked steel string
+  // (chimeVoice): touch tones, painting chimes, flicks, bounces and ambient
+  // chimes. The pad stays; unlike voice: 'guitar', no slack-key accompaniment.
+  KEYS.taropatch2 = { ...KEYS.taropatch, chimeVoice: 'guitar' };
   const PENTA = [0, 2, 4, 7, 9];
   const scale = (root, steps, lo, hi) => {
     const out = [];
@@ -105,6 +109,7 @@ const Sound = (() => {
   };
   let CHORDS, TOUCH_SCALE, MELODY_SCALE, keyName = '', KEY = null;
   let chordIdx = 0, chordTimer = 0, chordVoices = [];
+  let heard = 0, heardTimer = 0; // the chord the notes follow (see hearChord)
   let STEPS = 5; // notes per octave in TOUCH_SCALE
   function useScale(root, steps) {
     // Touch tones, chosen by color: three octaves from A2. Phone speakers can't
@@ -118,6 +123,7 @@ const Sound = (() => {
     CHORDS = k.chords;
     keyName = name;
     KEY = k;
+    clearTimeout(heardTimer); heard = 0;
     if (k.tones === 'chord') useChordTones(k.chords[0]);
     else useScale(k.root, k.scale || PENTA);
   }
@@ -637,10 +643,26 @@ const Sound = (() => {
   // still, but these timers keep firing in the background. Notes scheduled
   // then would all start together on resume: dozens of voices at once, which
   // crackled on a Googlebook. So skip them, and check again shortly.
+  // At a chord change the old chord's pad holds, then fades over 8 s, while
+  // the new one rises over 5 s: they're equally loud about 3 s in. Notes that
+  // follow the chord (touch tones in a key with tones: 'chord', ambient chimes)
+  // switch then, so they match the chord you hear. Switching at once put the
+  // new chord's notes over a pad that was still mostly the old chord: in taro
+  // patch, a touch just after G -> C played C against G's B.
+  const HEAR_AFTER = 3;
+  function hearChord(i, delay) {
+    clearTimeout(heardTimer);
+    const go = () => { heard = i; if (KEY.tones === 'chord') useChordTones(CHORDS[i]); };
+    if (delay) heardTimer = setTimeout(go, delay * 1000); else go();
+  }
+
   function chordLoop() {
     if (ctx.state !== 'running') { chordTimer = setTimeout(chordLoop, 1000); return; }
     const hold = 14 + Math.random() * 6;
-    if (KEY.tones === 'chord') useChordTones(CHORDS[chordIdx]);
+    // (At once if no chord is sounding: the first, after a palette change, or a
+    // tanpura key. And at once with the guitar, which strums the new chord
+    // straight away and picks its notes.)
+    hearChord(chordIdx, KEY.voice !== 'guitar' && chordVoices.some((v) => v.end > ctx.currentTime + 1) ? HEAR_AFTER : 0);
     if (KEY.voice === 'guitar') { playChord(CHORDS[chordIdx], hold, 0.5); slackKey(CHORDS[chordIdx], hold); }
     else if (KEY.drone !== 'tanpura') playChord(CHORDS[chordIdx], hold); // (a tanpura is the drone instead)
     chordIdx = (chordIdx + 1 + (Math.random() < 0.3 ? 1 : 0)) % CHORDS.length;
@@ -672,7 +694,7 @@ const Sound = (() => {
   // FM bell. brightness 0..1 controls how glassy the attack is.
   function chime(midi, vel, pan, brightness = 0.5, length = 4, delay = 0) {
     if (!started) return;
-    if (KEY.voice === 'guitar') { pluckString(midi, vel * GUITAR_CHIME, pan, ctx.currentTime + 0.01 + delay, gtrTone); return; }
+    if (KEY.voice === 'guitar' || KEY.chimeVoice === 'guitar') { pluckString(midi, vel * GUITAR_CHIME, pan, ctx.currentTime + 0.01 + delay, gtrTone); return; }
     const t = ctx.currentTime + 0.01 + delay, f = mtof(midi);
     const car = ctx.createOscillator(); car.frequency.value = f;
     const mod = ctx.createOscillator(); mod.frequency.value = f * 3.5;
@@ -694,7 +716,7 @@ const Sound = (() => {
     // they come back within a few seconds of the next touch.
     const chance = 1 / (1 + (IDLE_RARITY - 1) * idleAmount(CHIMES_FROM, CHIMES_TO));
     if (!muted && ctx.state === 'running' && Math.random() < chance) {
-      const chord = CHORDS[(chordIdx + CHORDS.length - 1) % CHORDS.length];
+      const chord = CHORDS[heard] || CHORDS[0]; // (the chord you hear; "the one before chordIdx" was the skipped one after a skip)
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));
       const quiet = 1 - (1 - IDLE_CHIME) * idleAmount(LEAVES_FROM, LEAVES_TO);
       chime(m, (0.06 + Math.random() * 0.08) * quiet, Math.random() * 1.4 - 0.7, 0.25, 5);
@@ -731,7 +753,7 @@ const Sound = (() => {
     // they play the harmonics, and the ear fills in the missing fundamental,
     // so the note still sounds low. (Starting the range an octave higher
     // instead was as loud, but the owner preferred these.)
-    const low = KEY.voice !== 'guitar' ? Math.min(1, Math.max(0, (57 - midi) / 12)) : 0;
+    const low = KEY.voice !== 'guitar' && KEY.chimeVoice !== 'guitar' ? Math.min(1, Math.max(0, (57 - midi) / 12)) : 0;
     if (low > 0) {
       const p = panner(pan), f = mtof(midi);
       [[2, 0.55, 2.2], [3, 0.4, 1.6], [4, 0.25, 1.1]].forEach(([k, lvl, len]) => {

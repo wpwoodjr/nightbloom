@@ -521,6 +521,8 @@
     { key: 'aurora', name: 'aurora', hues: [0.33, 0.42, 0.5, 0.78, 0.86], sat: [0.55, 0.9], val: [0.45, 1] },
     // Taro patch (Hawaiian slack key): turquoise and ocean blue, through dusk, to hibiscus, coral and plumeria gold
     { key: 'taropatch', name: 'taro patch', hues: [0.48, 0.55, 0.93, 0.99, 0.05, 0.12], sat: [0.55, 0.9], val: [0.5, 1] },
+    // Taro patch 2: the same colors, every note plucked on a steel string
+    { key: 'taropatch2', name: 'taro patch 2', hues: [0.48, 0.55, 0.93, 0.99, 0.05, 0.12], sat: [0.55, 0.9], val: [0.5, 1] },
     // Raga Malkauns (night): midnight blue (Krishna's color) and indigo, through
     // violet, magenta and crimson, to saffron and marigold. (Holi's festival
     // colors were tried: nearly the same hues as taro patch, and a daytime
