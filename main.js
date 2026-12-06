@@ -584,6 +584,7 @@
       p.queue.push(pt);
       p.recent.push([ev.timeStamp / 1000, pt[0], pt[1]]);
     }
+    dbg.reports += evs.length || 1;
     while (p.recent.length > 2 && p.recent[p.recent.length - 1][0] - p.recent[0][0] > 0.15) p.recent.shift();
     if (p.pen && e.pressure > 0) p.pressure = 0.4 + e.pressure;
     const c = contactOf(e);
@@ -1083,6 +1084,32 @@
 
   let last = performance.now();
   let lastPaint = 0, sleeping = false;
+
+  // ?debug in the address: the frame rate at the top left and, while painting,
+  // how often the touchscreen reports and how many frames get no new report
+  // (frames with no input used to bead strokes with dots: see drawStroke).
+  // Measured over each second.
+  const DEBUG = /[?&]debug\b/.test(location.search);
+  const dbg = { el: null, since: 0, frames: 0, down: 0, empty: 0, reports: 0, touch: '' };
+  function debugFrame(now) {
+    if (!dbg.el) {
+      dbg.el = document.createElement('pre');
+      dbg.el.style.cssText = 'position:fixed;left:6px;top:max(6px, env(safe-area-inset-top));margin:0;z-index:9;pointer-events:none;'
+        + 'font:11px/1.35 ui-monospace,monospace;color:#9f9;background:rgba(0,0,0,.6);white-space:pre';
+      document.body.appendChild(dbg.el);
+    }
+    if (!dbg.since) { dbg.since = now; return; } // (starting, or waking from sleep)
+    dbg.frames++;
+    for (const p of pointers.values()) if (p.down) { dbg.down++; if (p.queue.length === 1) dbg.empty++; break; }
+    const span = now - dbg.since;
+    if (span < 1000) return;
+    if (dbg.down > 10) {
+      const touching = span / 1000 * dbg.down / dbg.frames; // seconds with a finger down
+      dbg.touch = `\ntouch ${Math.round(dbg.reports / touching)} reports/s, ${Math.round(100 * dbg.empty / dbg.down)}% of frames without one`;
+    }
+    dbg.el.textContent = `${Math.round(dbg.frames * 1000 / span)} fps (${(span / dbg.frames).toFixed(1)} ms)` + dbg.touch;
+    Object.assign(dbg, { since: now, frames: 0, down: 0, empty: 0, reports: 0 });
+  }
   // Restart the loop after sleeping (see SLEEP_AFTER).
   function wake() {
     if (!sleeping || glLost) return;
@@ -1092,6 +1119,7 @@
   }
   function frame(now) {
     if (glLost) { sleeping = true; return; } // (until the context is restored)
+    if (DEBUG) debugFrame(now);
     const dt = Math.max(0, Math.min((now - last) / 1000, 1 / 20));
     last = now;
     time += dt;
@@ -1153,7 +1181,11 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     Sound.update(pointers.values());
-    if (sleepNow) { sleeping = true; return; }
+    if (sleepNow) {
+      sleeping = true;
+      if (dbg.el) { dbg.el.textContent += '\nasleep (no frames until a touch)'; Object.assign(dbg, { since: 0, frames: 0, down: 0, empty: 0, reports: 0 }); }
+      return;
+    }
     requestAnimationFrame(frame);
   }
 
