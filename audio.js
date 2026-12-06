@@ -755,5 +755,7 @@ const Sound = (() => {
     return muted;
   }
 
-  return { start, touch, flick, bounce, update, toggleMute, setPalette, get muted() { return muted; } };
+  return { start, touch, flick, bounce, update, toggleMute, setPalette,
+    get muted() { return muted; },
+    get running() { return !!ctx && ctx.state === 'running'; } };
 })();

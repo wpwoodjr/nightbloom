@@ -585,7 +585,21 @@
     if (p && p.down && e.type === 'pointerup') flick(p, e);
     if (p) p.down = false;
     Sound.start(); // iOS sometimes only unlocks audio on touchend
+    soundHint();
   };
+  // Safari (iPad, iPhone) only lets a tap start the sound: the end of a stroke
+  // doesn't count as a gesture. If painting ended and the sound still isn't
+  // playing, say so (until it plays).
+  let hintedAt = -1e9;
+  function soundHint() {
+    setTimeout(() => {
+      if (Sound.muted || Sound.running || pointers.size && [...pointers.values()].some((q) => q.down)) return;
+      const now = performance.now();
+      if (now - hintedAt < 8000) return;
+      hintedAt = now;
+      showToast('tap for sound');
+    }, 500);
+  }
   // Released while moving fast? Speed over the last 80 ms up to the lift itself,
   // so a finger that stopped before lifting doesn't count.
   function flick(p, e) {
@@ -617,6 +631,7 @@
   // altogether; pointer events still arrive, and a tap still counts as a
   // user gesture for starting the sound.
   canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+  canvas.addEventListener('touchend', () => Sound.start());
   document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
   // Safari (iPad, iPhone) ignores user-scalable=no and treats two-finger
   // painting as a pinch-zoom; its own gesture events can still be cancelled.
@@ -701,6 +716,12 @@
   const palBtn = document.getElementById('palette');
   const toast = document.getElementById('toast');
   let toastTimer = 0;
+  function showToast(text) {
+    toast.textContent = text;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+  }
   const showPalette = () => {
     const pal = PALETTES[palIdx];
     const stops = [0, 0.2, 0.4, 0.6, 0.8].map((ph) => {
@@ -723,10 +744,7 @@
     try { localStorage.setItem('nightbloom-palette', PALETTES[palIdx].key); } catch (_) {}
     showPalette();
     Sound.start();
-    toast.textContent = PALETTES[palIdx].name;
-    toast.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+    showToast(PALETTES[palIdx].name);
   });
 
   // Dim the buttons once they've been seen for a minute.
