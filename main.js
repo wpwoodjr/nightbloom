@@ -25,6 +25,9 @@
   // With no finger down for this long, the painting has faded to black (by
   // about 50 s), so stop rendering until the next touch to save battery.
   const SLEEP_AFTER = 60;
+  // A moving finger with no new input for up to this many seconds is waiting
+  // for the touchscreen's next report, not stopping (see drawStroke).
+  const INPUT_GAP = 0.05;
   // The buttons dim this long after launch, and stay dim.
   const ICON_DIM_AFTER = 60000;
   // Brush size = BRUSH * speed factor * finger contact factor * bloom.
@@ -566,7 +569,7 @@
       hue, sat, val, color: paint(hue, sat, val),
       r: 0, speed: 0, frameDist: 0, noteDist: 0, lastNote: 0,
       pen: e.pointerType === 'pen', pressure: 1, seed: Math.random() * 100,
-      recent: [[e.timeStamp / 1000, x, y]], contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [[time, x, y]], anchor: null, age: 0, restFrom: TAP_SIZE, sizeF: TAP_SIZE,
+      recent: [[e.timeStamp / 1000, x, y]], contact: contactFactor(contact), contactTarget: contactFactor(contact), dwell: 0, bloom: 1, hist: [[time, x, y]], movedAt: time, anchor: null, age: 0, restFrom: TAP_SIZE, sizeF: TAP_SIZE,
     };
     pointers.set(e.pointerId, p);
     Sound.touch(x, p.color, hue, sat);
@@ -840,6 +843,19 @@
 
   function drawStroke(p, dt) {
     const pts = p.queue;
+    // A moving stroke with no new points this frame: the screen refreshes
+    // faster than the touchscreen reports (e.g. 120 Hz display, 60 Hz touch),
+    // not a finger stopping. Wait for the next points and paint them with the
+    // time waited. Painting the frame drew a zero-length segment, i.e. a
+    // held-still dot, on the line: a thin stroke beaded with bright dots (the
+    // owner's Googlebook). A finger really stopping sends no input either; after
+    // INPUT_GAP it paints as before.
+    if (pts.length === 1 && p.capped && !p.anchor && !p.lead && time - p.movedAt < INPUT_GAP) {
+      p.owed = (p.owed || 0) + dt;
+      return;
+    }
+    dt += p.owed || 0; p.owed = 0;
+    if (pts.length > 1) p.movedAt = time;
     if (pts.length === 1) pts.push(pts[0]);
     const asp = aspect();
     let dist = 0;
