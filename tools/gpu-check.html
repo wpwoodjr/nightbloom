@@ -17,7 +17,8 @@
 <body>
 <h1>GPU check</h1>
 <p>What this device's WebGL2 reports, and whether medium-precision integers really compute at 32 bits
-(Nightbloom's flow hash broke where they don't). Testing tool, not part of the app.</p>
+(Nightbloom's flow hash broke where they don't), and the frame rate (above 60 fps, fast strokes get less paint per frame).
+Testing tool, not part of the app.</p>
 <table id="out"></table>
 <pre id="raw"></pre>
 <script>
@@ -67,8 +68,29 @@ else {
   } catch (e) { add('Integer test', 'failed: ' + e.message, 'bad'); }
   add('Half-float render targets', (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')) ? 'yes' : 'no (8-bit fallback)');
 }
+add('Frame rate', 'measuring...');
 document.getElementById('out').innerHTML = rows.join('');
-document.getElementById('raw').textContent = document.getElementById('out').innerText;
+const show = () => { document.getElementById('raw').textContent = document.getElementById('out').innerText; };
+show();
+
+// Frame rate: the median time between animation frames over about 2 s (after
+// a moment to settle). Fast strokes in Nightbloom get one frame's worth of
+// paint, so above 60 fps they come out fainter.
+{
+  const cell = document.getElementById('out').rows[rows.length - 1].cells[1], gaps = [];
+  let prev = 0, n = 0;
+  const tick = (t) => {
+    if (n++ > 20 && prev) gaps.push(t - prev);
+    prev = t;
+    if (gaps.length < 150) return requestAnimationFrame(tick);
+    gaps.sort((a, b) => a - b);
+    const ms = gaps[gaps.length >> 1];
+    cell.textContent = `${Math.round(1000 / ms)} fps (${ms.toFixed(1)} ms per frame)`;
+    cell.className = 1000 / ms > 70 ? 'bad' : 'ok';
+    show();
+  };
+  requestAnimationFrame(tick);
+}
 </script>
 </body>
 </html>
