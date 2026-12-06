@@ -630,7 +630,9 @@
   // touchstart takes the touch out of the browser's gesture detection
   // altogether; pointer events still arrive, and a tap still counts as a
   // user gesture for starting the sound.
-  canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+  // Starting the sound right in the touch handlers too: Safari may count a
+  // touchstart or touchend as a gesture where the pointer events aren't.
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); Sound.start(); }, { passive: false });
   canvas.addEventListener('touchend', () => Sound.start());
   document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
   // Safari (iPad, iPhone) ignores user-scalable=no and treats two-finger
@@ -769,7 +771,7 @@
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'm' || e.key === 'M') muteBtn.click();
-    if (e.key === 'f' || e.key === 'F') toggleFS();
+    if (e.key === 'f' || e.key === 'F') fsBtn.click();
     if (e.key === 'c' || e.key === 'C') clearAll();
     if (e.key === 'p' || e.key === 'P') palBtn.click();
   });
