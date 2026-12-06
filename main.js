@@ -190,6 +190,13 @@
     // rA, washA: the brush at the segment's start (a); rB, washB: at its end (b)
     uniform float rA, rB, strength, seed, storeScale, startCap, washA, washB, time;
     uniform float rPlain; // a plain stroke's radius at this speed (no bloom)
+    // The least paint a segment leaves on a pixel it crosses, in this frame's
+    // strokes: one 60 Hz frame's worth, max(1, 1/(60 dt)) (see segWeight).
+    // Also turns a segment's length into a 60 Hz frame's (L*minW) wherever
+    // it's compared with the brush size: those thresholds were tuned at 60 fps,
+    // and above it every segment is shorter, so the brush would shade and
+    // shape itself as if it moved slower.
+    uniform float minW;
     uniform vec3 color;
     ${NOISE}
     void main(){
@@ -215,7 +222,7 @@
         // swung the walls by a good part of the brush: frills on every slow
         // stroke (hidden on a glide, whose bloom centre is smoothed).
         vec2 dir = ba/L, rel = p - pa;
-        if (dot(dirS, dirS) > .5) dir = normalize(mix(dirS, dir, smoothstep(.3, 1., L/max(rA, rB))));
+        if (dot(dirS, dirS) > .5) dir = normalize(mix(dirS, dir, smoothstep(.3, 1., L*minW/max(rA, rB))));
         L = max(dot(ba, dir), 1e-5);
         s = dot(rel, dir);
         d = abs(dir.x*rel.y - dir.y*rel.x);
@@ -232,9 +239,15 @@
         float fadeOut = clamp(.5 + (s - L)/(2.*hw), 0., 1.);
         if (startCap > .5) {
           if (s < 0.) d = length(rel);         // round start of a new stroke
-          w = 1. - fadeOut;
+          w = (1. - fadeOut) * minW;
         } else {
-          w = (clamp(.5 + s/(2.*hw), 0., 1.) - fadeOut) * max(1., 2.*hw/L);
+          // A brush moving less than its chord per frame covers a pixel for
+          // 2hw/L frames. Moving faster, it crosses it within one frame, so it
+          // gets the minimum: one 60 Hz frame's worth (minW), not one frame's,
+          // since strength scales with the frame time. With one frame's worth,
+          // fast strokes, stars and sparks got 60/fps as much paint above 60
+          // fps (thin, faint lines on a Googlebook running up to 95 fps).
+          w = (clamp(.5 + s/(2.*hw), 0., 1.) - fadeOut) * max(minW, 2.*hw/L);
         }
         // Shade by distance across the stroke only when the segment is long
         // enough to be a stroke. A nearly still brush (a finger stopping, before
@@ -244,7 +257,7 @@
         // the brush, like the held dab). (The chord above stays across.)
         float dc = s < 0. ? length(rel) : (s > L ? length(rel - ba) : d);
         float dPerp = d;
-        d = mix(dc, d, smoothstep(.03, .12, L/max(rA, rB)));
+        d = mix(dc, d, smoothstep(.03, .12, L*minW/max(rA, rB)));
         // Bloom-like: has the bloom's look, or is clearly wider than a plain
         // stroke at this speed (tapering off a bloom)
         bloomShape = max(smoothstep(0., .35, wash), smoothstep(1.3, 2.2, r/max(rPlain, 1e-4)));
@@ -262,7 +275,7 @@
         // to join it into a line (many overlapping segments, no beads).
         // (Plain strokes keep their core line: done for them too, slow
         // strokes lost much of it.)
-        dCore = mix(d, mix(dc, dPerp, smoothstep(.15, .6, L/R)), bloomShape);
+        dCore = mix(d, mix(dc, dPerp, smoothstep(.15, .6, L*minW/R)), bloomShape);
       }
       if (d > R || w <= 0.) discard;
       // ragged watercolor edge
@@ -299,7 +312,7 @@
         // each frame it stamps a new outline every frame and they pile up
         // into froth: calm it down the faster the brush moves for its size
         // (a slow glide keeps the bloom's crisp edge).
-        float calmEdge = 1. - .75*smoothstep(.03, .15, L/max(rA, rB));
+        float calmEdge = 1. - .75*smoothstep(.03, .15, L*minW/max(rA, rB));
         float lobes = (fbm(cs*.9 + seed) - .5)*calmEdge;
         float frill = (fbm(cs*3. + seed*1.7 + vec2(d/r*1.4)) - .5)*calmEdge;
         // (round ahead of the brush, like the bloom; across the stroke the
@@ -842,6 +855,12 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  // A segment's least weight on a pixel it crosses (the splat shader's minW):
+  // one 60 Hz frame's worth of paint whatever the frame rate. Exactly 1 at
+  // 60 fps and below; above, strength (which scales with dt) is smaller, so
+  // the weight makes up for it.
+  const segWeight = (dt) => Math.min(4, Math.max(1, 1 / (dt * 60)));
+
   function drawStroke(p, dt) {
     const pts = p.queue;
     // A moving stroke with no new points this frame: the screen refreshes
@@ -984,6 +1003,7 @@
     const u = splat.u;
     gl.uniform3f(u.color, p.color[0], p.color[1], p.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * Math.pow(washed, -0.9));
+    gl.uniform1f(u.minW, segWeight(dt));
     gl.uniform1f(u.seed, p.seed);
     gl.uniform1f(u.rPlain, plain);
     const washNow = (washed - 1) / (BLOOM_MAX - 1);
@@ -1065,6 +1085,7 @@
     gl.uniform1f(u.rPlain, s.r);
     gl.uniform3f(u.color, s.color[0], s.color[1], s.color[2]);
     gl.uniform1f(u.strength, Math.min(1, dt * 60) * 0.9 * f);
+    gl.uniform1f(u.minW, segWeight(dt));
     gl.uniform1f(u.seed, s.seed);
     gl.uniform1f(u.washA, 0); gl.uniform1f(u.washB, 0);
     gl.uniform1f(u.time, time);
