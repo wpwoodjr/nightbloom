@@ -388,6 +388,7 @@
       o = vec4(c, 1.);
     }`;
 
+  let glLost = false;
   function compile(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src); gl.compileShader(s);
@@ -410,26 +411,7 @@
     return { p, u };
   }
 
-  let feedback, splat, display, flowCells, flowMean;
-  try {
-    feedback = program(FEEDBACK_FS); splat = program(SPLAT_FS); display = program(DISPLAY_FS);
-    flowCells = program(FLOWCELLS_FS); flowMean = program(FLOWMEAN_FS);
-  } catch (e) {
-    hint.textContent = 'shader error'; console.error(e); return;
-  }
-
-  // Fullscreen triangle.
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
   // ---- render targets ------------------------------------------------------
-  gl.getExtension('EXT_color_buffer_float');
-  gl.getExtension('EXT_color_buffer_half_float');
-
   function makeTarget(w, h, f) {
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -453,13 +435,36 @@
   const HALF = { internal: gl.RGBA16F, type: gl.HALF_FLOAT, storeScale: 1, floorSub: 0 };
   const BYTE = { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, storeScale: 0.2, floorSub: 0.5 / 255 };
   let FMT = BYTE;
-  { const t = makeTarget(4, 4, HALF); if (t.ok) FMT = HALF; freeTarget(t); }
-  const cellTarget = makeTarget(CELLS, CELLS, FMT), meanTarget = makeTarget(1, 1, FMT);
-
+  let feedback, splat, display, flowCells, flowMean, cellTarget, meanTarget;
   let A = null, B = null, simW = 0, simH = 0;
   let view = { left: 0, top: 0, width: 1, height: 1 };
 
+  // Everything that lives on the GPU: shaders, the fullscreen triangle, the
+  // render targets. Built at startup, and again if the browser takes the GPU
+  // context away and gives it back (see webglcontextlost below).
+  function setupGL() {
+    feedback = program(FEEDBACK_FS); splat = program(SPLAT_FS); display = program(DISPLAY_FS);
+    flowCells = program(FLOWCELLS_FS); flowMean = program(FLOWMEAN_FS);
+    // Fullscreen triangle.
+    gl.bindVertexArray(gl.createVertexArray());
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.getExtension('EXT_color_buffer_float');
+    gl.getExtension('EXT_color_buffer_half_float');
+    FMT = BYTE;
+    { const t = makeTarget(4, 4, HALF); if (t.ok) FMT = HALF; freeTarget(t); }
+    cellTarget = makeTarget(CELLS, CELLS, FMT); meanTarget = makeTarget(1, 1, FMT);
+    A = B = null; simW = simH = 0; // (the painting itself is lost with the context)
+    resize();
+  }
+  try { setupGL(); } catch (e) {
+    hint.textContent = 'shader error'; console.error(e); return;
+  }
+
   function resize() {
+    if (glLost) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     view = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.floor(view.width * dpr));
@@ -1064,12 +1069,13 @@
   let lastPaint = 0, sleeping = false;
   // Restart the loop after sleeping (see SLEEP_AFTER).
   function wake() {
-    if (!sleeping) return;
+    if (!sleeping || glLost) return;
     sleeping = false;
     last = performance.now();
     requestAnimationFrame(frame);
   }
   function frame(now) {
+    if (glLost) { sleeping = true; return; } // (until the context is restored)
     const dt = Math.max(0, Math.min((now - last) / 1000, 1 / 20));
     last = now;
     time += dt;
@@ -1135,10 +1141,20 @@
     requestAnimationFrame(frame);
   }
 
+  // The browser can take the GPU context away (memory pressure on a phone, a
+  // driver reset, too many WebGL pages). Asking for it back (preventDefault)
+  // and rebuilding when it returns starts a fresh, black painting instead of
+  // a canvas that stays dead until a reload.
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLost = true; });
+  canvas.addEventListener('webglcontextrestored', () => {
+    glLost = false;
+    try { setupGL(); } catch (e) { console.error(e); return; }
+    wake();
+  });
+
   window.addEventListener('resize', wake);
   window.addEventListener('resize', resize);
   if (window.visualViewport) visualViewport.addEventListener('resize', resize);
   if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas);
-  resize();
   requestAnimationFrame(frame);
 })();
