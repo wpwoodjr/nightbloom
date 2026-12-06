@@ -106,11 +106,16 @@ const Sound = (() => {
   let CHORDS, TOUCH_SCALE, MELODY_SCALE, keyName = '', KEY = null;
   let chordIdx = 0, chordTimer = 0, chordVoices = [];
   let STEPS = 5; // notes per octave in TOUCH_SCALE
+  const LOW_TONES = (location.search.match(/[?&]lowtones=(\w+)/) || [])[1] === 'bright' ? 'bright' : 'raised';
   function useScale(root, steps) {
-    // Touch tones, chosen by color. From A3 up: phone speakers can't play the
-    // octave below, so blue and purple strokes (low luminance, so the lowest
-    // octave) were silent on a Pixel, though heard in headphones.
-    TOUCH_SCALE = scale(root, steps, 57, 86);
+    // Touch tones, chosen by color. Phone speakers can't play the octave from
+    // A2, so blue and purple strokes (low luminance, so the lowest octave) were
+    // silent on a Pixel, though heard in headphones. Two cures to compare
+    // (?lowtones=bright in the address picks the second):
+    //  - 'raised' (default): start at A3, two octaves by color.
+    //  - 'bright': keep A2, three octaves, and give the low notes overtones a
+    //    phone speaker can play (see touch()).
+    TOUCH_SCALE = scale(root, steps, LOW_TONES === 'bright' ? 45 : 57, 86);
     MELODY_SCALE = scale(root, steps, 62, 88); // chimes while painting, chosen by height
     STEPS = steps.length;
   }
@@ -726,6 +731,23 @@ const Sound = (() => {
     g.gain.exponentialRampToValueAtTime(0.0001, t + 2.5);
     o.connect(g).connect(panner(pan)).connect(chimeBus);
     o.start(t); o.stop(t + 2.6);
+    // ?lowtones=bright: below A3, add the 2nd to 4th harmonics, more the lower
+    // the note. A phone speaker plays those, and the ear fills in the missing
+    // fundamental, so the note still sounds low.
+    const low = LOW_TONES === 'bright' && KEY.voice !== 'guitar' ? Math.min(1, Math.max(0, (57 - midi) / 12)) : 0;
+    if (low > 0) {
+      const p = panner(pan), f = mtof(midi);
+      [[2, 0.55, 2.2], [3, 0.4, 1.6], [4, 0.25, 1.1]].forEach(([k, lvl, len]) => {
+        const h = ctx.createOscillator(); h.type = 'sine'; h.frequency.value = f * k;
+        const hg = ctx.createGain();
+        hg.gain.setValueAtTime(0.0001, t);
+        hg.gain.exponentialRampToValueAtTime(vel * lvl * low, t + 0.015);
+        hg.gain.exponentialRampToValueAtTime(0.0001, t + len);
+        h.connect(hg).connect(p);
+        h.start(t); h.stop(t + len + 0.05);
+      });
+      p.connect(chimeBus);
+    }
   }
 
   // Shooting star (a flick): a quick rising run of bells from the flick's
