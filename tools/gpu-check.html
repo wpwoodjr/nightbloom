@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU check</title>
+<style>
+  body { background: #000; color: #ddd; font: 16px/1.5 system-ui, sans-serif; margin: 20px; }
+  h1 { font-weight: 300; font-size: 22px; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  td { padding: 4px 14px 4px 0; vertical-align: top; }
+  td:first-child { color: #999; }
+  .ok { color: #8d8; } .bad { color: #f88; }
+  pre { white-space: pre-wrap; font-size: 13px; color: #aaa; }
+</style>
+</head>
+<body>
+<h1>GPU check</h1>
+<p>What this device's WebGL2 reports, and whether medium-precision integers really compute at 32 bits
+(Nightbloom's flow hash broke where they don't). Testing tool, not part of the app.</p>
+<table id="out"></table>
+<pre id="raw"></pre>
+<script>
+const rows = [];
+const add = (k, v, cls) => rows.push(`<tr><td>${k}</td><td class="${cls || ''}">${v}</td></tr>`);
+const gl = document.createElement('canvas').getContext('webgl2');
+if (!gl) add('WebGL2', 'not available', 'bad');
+else {
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  add('GPU', ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  add('Browser', navigator.userAgent);
+  const fmt = (s, p) => { const r = gl.getShaderPrecisionFormat(s, p); return `${r.rangeMin}/${r.rangeMax}` + (r.precision ? `, precision ${r.precision}` : ''); };
+  const F = gl.FRAGMENT_SHADER;
+  add('Fragment highp float', fmt(F, gl.HIGH_FLOAT));
+  add('Fragment mediump float', fmt(F, gl.MEDIUM_FLOAT));
+  add('Fragment highp int', fmt(F, gl.HIGH_INT));
+  const mi = gl.getShaderPrecisionFormat(F, gl.MEDIUM_INT);
+  add('Fragment mediump int (reported)', fmt(F, gl.MEDIUM_INT) + (mi.rangeMax >= 30 ? ' (32 bits)' : ' (promises only 16 bits)'));
+
+  // An integer hash step like Nightbloom's flow field, read back exactly.
+  const vs = `#version 300 es
+    void main(){ gl_Position = vec4(gl_VertexID == 0 ? vec2(-1,-1) : gl_VertexID == 1 ? vec2(3,-1) : vec2(-1,3), 0, 1); }`;
+  const fs = (prec) => `#version 300 es
+    precision highp float; ${prec}
+    uniform float p; out vec4 o;
+    void main(){
+      uint q = uint(int(p) + 65536) * 1597334673u;
+      o = vec4(float(q >> 24u), float((q >> 16u) & 255u), float((q >> 8u) & 255u), float(q & 255u))/255.;
+    }`;
+  const run = (prec) => {
+    const p = gl.createProgram();
+    for (const [t, src] of [[gl.VERTEX_SHADER, vs], [F, fs(prec)]]) {
+      const sh = gl.createShader(t); gl.shaderSource(sh, src); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+      gl.attachShader(p, sh);
+    }
+    gl.linkProgram(p); gl.useProgram(p); gl.uniform1f(gl.getUniformLocation(p, 'p'), 1234);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const px = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return ((px[0] << 24) | (px[1] << 16) | (px[2] << 8) | px[3]) >>> 0;
+  };
+  const expect = Math.imul(1234 + 65536, 1597334673) >>> 0;
+  try {
+    const m = run(''), h = run('precision highp int;');
+    add('Fragment mediump int (computes)', m === expect ? '32 bits: correct' : `wrong (${m}, expected ${expect}): fewer than 32 bits`, m === expect ? 'ok' : 'bad');
+    add('Fragment highp int (computes)', h === expect ? '32 bits: correct' : `wrong (${h})`, h === expect ? 'ok' : 'bad');
+  } catch (e) { add('Integer test', 'failed: ' + e.message, 'bad'); }
+  add('Half-float render targets', (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')) ? 'yes' : 'no (8-bit fallback)');
+}
+document.getElementById('out').innerHTML = rows.join('');
+document.getElementById('raw').textContent = document.getElementById('out').innerText;
+</script>
+</body>
+</html>
