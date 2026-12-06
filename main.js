@@ -533,7 +533,7 @@
   const aspect = () => view.width / view.height;
 
   function firstInteraction() {
-    Sound.start();
+    Sound.start('pointerdown');
     if (!hint.classList.contains('gone')) hint.classList.add('gone');
   }
 
@@ -591,7 +591,7 @@
     const p = pointers.get(e.pointerId);
     if (p && p.down && e.type === 'pointerup') flick(p, e);
     if (p) p.down = false;
-    Sound.start(); // iOS sometimes only unlocks audio on touchend
+    Sound.start(e.type); // iOS sometimes only unlocks audio on touchend
     soundHint();
   };
   // Safari (iPad, iPhone) only lets a tap start the sound: the end of a stroke
@@ -639,8 +639,8 @@
   // user gesture for starting the sound.
   // Starting the sound right in the touch handlers too: Safari may count a
   // touchstart or touchend as a gesture where the pointer events aren't.
-  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); Sound.start(); }, { passive: false });
-  canvas.addEventListener('touchend', () => Sound.start());
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); Sound.start('touchstart'); }, { passive: false });
+  canvas.addEventListener('touchend', () => Sound.start('touchend'));
   document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
   // Safari (iPad, iPhone) ignores user-scalable=no and treats two-finger
   // painting as a pinch-zoom; its own gesture events can still be cancelled.
@@ -655,7 +655,7 @@
     // Toggle first: muting as the very first action shouldn't start sound (or,
     // on an iPhone, stop the user's music by switching to playback).
     muteBtn.classList.toggle('muted', Sound.toggleMute());
-    Sound.start();
+    Sound.start('mute button');
   });
   // Fullscreen toggle (upper right). Works with the standard API or Safari's
   // webkit-prefixed one (older iPads). Shown only where the page can switch
@@ -711,7 +711,7 @@
   window.addEventListener('resize', updateFSButton);
   fsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    Sound.start();
+    Sound.start('fullscreen button');
     toggleFS();
   });
   document.addEventListener(FS_CHANGE, () => {
@@ -752,7 +752,7 @@
     do palIdx = (palIdx + 1) % PALETTES.length; while (PALETTES[palIdx].hidden);
     try { localStorage.setItem('nightbloom-palette', PALETTES[palIdx].key); } catch (_) {}
     showPalette();
-    Sound.start();
+    Sound.start('palette button');
     showToast(PALETTES[palIdx].name);
   });
 

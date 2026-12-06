@@ -151,6 +151,7 @@ const Sound = (() => {
     ctx = new AC();
     // Some browsers let it run without a gesture; keep it quiet until a touch.
     if (ctx.state === 'running') ctx.suspend();
+    if (DEBUG) ctx.addEventListener('statechange', () => debug(`state -> ${ctx.state}`));
 
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -20; comp.ratio.value = 3; comp.attack.value = 0.05; comp.release.value = 0.6;
@@ -236,11 +237,37 @@ const Sound = (() => {
     }
   }
 
-  function start() {
+  // ?debug in the address: a log of what starting the sound did, on screen
+  // (for devices without developer tools, like an iPad).
+  const DEBUG = /[?&]debug\b/.test(location.search);
+  let debugEl = null;
+  function debug(msg) {
+    if (!DEBUG) return;
+    if (!debugEl) {
+      debugEl = document.createElement('pre');
+      debugEl.style.cssText = 'position:fixed;left:6px;bottom:6px;margin:0;z-index:9;pointer-events:none;'
+        + 'font:11px/1.35 ui-monospace,monospace;color:#9f9;background:rgba(0,0,0,.6);max-width:95vw;white-space:pre-wrap';
+      document.body.appendChild(debugEl);
+    }
+    const t = (performance.now() / 1000).toFixed(2);
+    const act = navigator.userActivation ? (navigator.userActivation.isActive ? ' gesture' : ' no-gesture') : '';
+    debugEl.textContent = (debugEl.textContent + `\n${t} ${msg}${act}`).split('\n').slice(-16).join('\n');
+  }
+
+  function start(why) {
     if (!muted) usePlayback();
     build();
     if (!ctx) return;
-    if (ctx.state === 'suspended' && !muted) ctx.resume();
+    // Resume from any state but running: Safari also has 'interrupted', and a
+    // context left there by failed attempts was never asked to resume.
+    if (ctx.state !== 'running' && ctx.state !== 'closed' && !muted) {
+      const was = ctx.state;
+      const p = ctx.resume();
+      if (DEBUG) {
+        debug(`${why || 'start'}: ${was}, resume()`);
+        if (p) p.then(() => debug(`  resumed (${why || 'start'}): ${ctx.state}`), (e) => debug(`  resume failed (${why || 'start'}): ${e && e.name}`));
+      }
+    } else if (DEBUG) debug(`${why || 'start'}: ${ctx.state}${muted ? ' (muted)' : ''}`);
     if (started) return;
     started = true;
     setPad(PAD_LEVEL, 2.5); // slow fade in
