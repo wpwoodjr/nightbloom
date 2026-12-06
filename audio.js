@@ -107,7 +107,10 @@ const Sound = (() => {
   let chordIdx = 0, chordTimer = 0, chordVoices = [];
   let STEPS = 5; // notes per octave in TOUCH_SCALE
   function useScale(root, steps) {
-    TOUCH_SCALE = scale(root, steps, 45, 86);  // touch tones, chosen by color
+    // Touch tones, chosen by color. From A3 up: phone speakers can't play the
+    // octave below, so blue and purple strokes (low luminance, so the lowest
+    // octave) were silent on a Pixel, though heard in headphones.
+    TOUCH_SCALE = scale(root, steps, 57, 86);
     MELODY_SCALE = scale(root, steps, 62, 88); // chimes while painting, chosen by height
     STEPS = steps.length;
   }
