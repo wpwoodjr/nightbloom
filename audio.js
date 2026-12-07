@@ -26,6 +26,11 @@ const Sound = (() => {
   };
 
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+  // ?vamp (trial): taro patch's D becomes D7, and it sometimes comes back to
+  // G through the Hawaiian vamp A7 -> D7 -> G, as Ledward Kaapana's slack key
+  // does (measured from a concert recording: long stretches of G and D7, with
+  // A7 -> D7 -> G turnarounds of a few seconds a chord).
+  const VAMP = /[?&]vamp\b/.test(location.search);
 
   // One key per night palette (main.js PALETTES): a five-note scale for the
   // melody and touch tones (`root`: its tonic as a MIDI note; `scale`: its
@@ -80,9 +85,17 @@ const Sound = (() => {
       [38, 43, 50, 55, 59, 62],  // G  (open strings)
       [43, 48, 55, 60, 64, 67],  // C  (barred at the 5th fret)
       [38, 43, 50, 55, 59, 64],  // G6 (open, a Wahine touch)
-      [45, 50, 57, 62, 66, 69],  // D  (barred at the 7th fret)
+      VAMP ? [45, 50, 57, 60, 66, 69]  // D7 (?vamp)
+        : [45, 50, 57, 62, 66, 69],  // D  (barred at the 7th fret)
       [40, 47, 52, 55, 59, 64],  // Em
-    ] },
+    ], vamp: VAMP && {
+      // Before coming round to G (chords[0]), sometimes A7 -> D7: after Em, a
+      // walk down the circle of fifths (E A D G). Each held a few seconds,
+      // with quicker fades than the pad's usual.
+      chance: 0.6, hold: 4, chords: [
+        [45, 52, 57, 61, 67, 69],  // A7
+        [45, 50, 57, 60, 66, 69],  // D7
+      ] } },
     // Raga Malkauns, a late-night raga: Sa ga ma dha ni (D F G Bb C on D), no
     // Re or Pa. Instead of chord changes, a drone on Sa and Ma (as a tanpura is
     // tuned for it), each "chord" adding one or two of the raga's notes.
@@ -107,7 +120,8 @@ const Sound = (() => {
   };
   let CHORDS, TOUCH_SCALE, MELODY_SCALE, keyName = '', KEY = null;
   let chordIdx = 0, chordTimer = 0, chordVoices = [];
-  let heard = 0, heardTimer = 0; // the chord the notes follow (see hearChord)
+  let heard = null, heardTimer = 0; // the chord (notes) the notes follow (see hearChord)
+  let vampQ = [], sinceKey = 0, quickNext = false, lastNotes = null; // (vamp chords still to play; chords since the key started)
   let STEPS = 5; // notes per octave in TOUCH_SCALE
   function useScale(root, steps) {
     // Touch tones, chosen by color: three octaves from A2. Phone speakers can't
@@ -121,7 +135,7 @@ const Sound = (() => {
     CHORDS = k.chords;
     keyName = name;
     KEY = k;
-    clearTimeout(heardTimer); heard = 0;
+    clearTimeout(heardTimer); heard = null; vampQ = []; sinceKey = 0; quickNext = false; lastNotes = null;
     if (k.tones === 'chord') useChordTones(k.chords[0]);
     else useScale(k.root, k.scale || PENTA);
   }
@@ -203,9 +217,21 @@ const Sound = (() => {
     chimeBus = ctx.createGain(); chimeBus.gain.value = 0.5;
     chimeBus.connect(master); chimeBus.connect(reverbIn); chimeBus.connect(delayIn);
     // Guitar (taro patch): the accompaniment's bus follows the pad's level
-    // (setPad); notes played by touch go through gtrTone to the chimes' bus.
-    gtrTone = ctx.createBiquadFilter(); gtrTone.type = 'lowpass'; gtrTone.frequency.value = 4500; gtrTone.Q.value = 0.5;
-    gtrTone.connect(chimeBus);
+    // (setPad). Notes played by touch go through gtrTone (a dark roll-off and
+    // the body's resonances, matched to a recording: see stringBuffer) to
+    // their own output, at the chimes' level but with lighter reverb and echo
+    // sends: a pluck dies in a few seconds, so the bells' sends (all of it to
+    // both) left its tail and echoes washing behind it.
+    gtrTone = ctx.createBiquadFilter(); gtrTone.type = 'lowpass'; gtrTone.frequency.value = 2200; gtrTone.Q.value = 0.5;
+    const gtrOut = ctx.createGain(); gtrOut.gain.value = chimeBus.gain.value;
+    let gtrNode = gtrTone;
+    for (const [f, dB, Q] of GUITAR_BODY) {
+      const b = ctx.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.gain.value = dB; b.Q.value = Q;
+      gtrNode = gtrNode.connect(b);
+    }
+    gtrNode.connect(gtrOut).connect(master);
+    const gtrVerb = ctx.createGain(); gtrVerb.gain.value = GUITAR_VERB; gtrOut.connect(gtrVerb).connect(reverbIn);
+    const gtrEcho = ctx.createGain(); gtrEcho.gain.value = GUITAR_ECHO; gtrOut.connect(gtrEcho).connect(delayIn);
     gtrBus = ctx.createGain(); gtrBus.gain.value = 0;
     const gtrLP = ctx.createBiquadFilter(); gtrLP.type = 'lowpass'; gtrLP.frequency.value = 4000; gtrLP.Q.value = 0.5;
     gtrBus.connect(gtrLP).connect(master);
@@ -374,11 +400,32 @@ const Sound = (() => {
 
   // ---- plucked steel string (taro patch) ---------------------------------------
   // Karplus-Strong: a burst of noise circulating in a delay one period long,
-  // averaged each time round, so the highs die first, like a real string. Each
-  // pitch is computed once (3.5 s at 22.05 kHz, ~300 KB) the first time it's
-  // played, then replayed from the buffer, which is cheap.
+  // filtered each time round. Each pitch is computed once (3.5 s at
+  // 22.05 kHz, ~300 KB) the first time it's played, then replayed from the
+  // buffer, which is cheap.
+  // Tuned against a recording of slack key (Ledward Kaapana, Library of
+  // Congress), by measuring the same analysis on his playing and on the same
+  // notes rebuilt from these plucks: decay rates per band, and the overall
+  // balance per octave. The first version's overtones died 2-4x faster than
+  // his (the damping filter took 3 dB/s off even the fundamental, much more
+  // up high), its notes rang 2-4x longer, and it was ~10 dB brighter above
+  // 1.6 kHz with almost nothing below 100 Hz. Now all the overtones die at
+  // nearly the string's own rate (within ~3 dB/s of his in every band), the
+  // brightness comes from a soft pluck and gtrTone's roll-off instead, and
+  // GUITAR_BODY adds the body (within ~4 dB of his balance from 50 Hz to
+  // 6.4 kHz). The owner found an exact match too bright and thin in the low
+  // end, hence the darker roll-off and low notes ringing longer than his.
   const GUITAR_LEVEL = 5;   // accompaniment, relative to the pad's level (measured: ~4 dB under a full pad, with a half-level pad under it)
   const GUITAR_CHIME = 1.6; // touch tones and chimes, relative to the bells (measured: ~3 dB under them on average; a pluck dies sooner)
+  // The guitar's body: resonances of its top (Hz, dB, Q) on the touch notes' path
+  const GUITAR_BODY = [[95, 6, 0.9], [200, 2, 1.4]];
+  // Reverb and echo sends for the touch notes (the bells send 1 and 1).
+  // ?verb=R or ?verb=R,E in the address tries other levels.
+  let GUITAR_VERB = 0.5, GUITAR_ECHO = 0.33;
+  {
+    const m = /[?&]verb=([\d.]+)(?:,([\d.]+))?/.exec(location.search);
+    if (m) { GUITAR_VERB = +m[1]; if (m[2] !== undefined) GUITAR_ECHO = +m[2]; }
+  }
   const ksCache = new Map();
   function stringBuffer(midi) {
     let buf = ksCache.get(midi);
@@ -388,10 +435,10 @@ const Sound = (() => {
     const y = buf.getChannelData(0);
     // The loop's damping filter, (1 - S)·now + S·before: a plain average
     // (S = 0.5) also damped high strings' fundamentals (at this sample rate a
-    // G5 lost ~40 dB in a second), so S shrinks with pitch to keep that loss
-    // near 3 dB/s, and high strings stay brighter, as on a guitar.
+    // G5 lost ~40 dB in a second), so S is set by pitch to take only 0.1 dB/s
+    // off the fundamental, which leaves the overtones ringing almost as long.
     const w = 2 * Math.PI * f / sr;
-    const k = Math.min(0.25, 3 / (8.686 * f * (1 - Math.cos(w))));
+    const k = Math.min(0.25, 0.1 / (8.686 * f * (1 - Math.cos(w))));
     const S = (1 - Math.sqrt(1 - 4 * k)) / 2;
     // Loop delay = one period: N samples, plus the damping filter's delay, plus
     // an all-pass for the fraction left (linear interpolation for it also cut
@@ -403,13 +450,13 @@ const Sound = (() => {
     const pdAP = (c) => -Math.atan2(-(1 - c * c) * Math.sin(w), 2 * c + (1 + c * c) * Math.cos(w)) / w;
     let lo = -0.99, hi = 0.99, C = 0;
     for (let i = 0; i < 40; i++) { C = (lo + hi) / 2; if (pdAP(C) > want) lo = C; else hi = C; }
-    const T60 = 7 + 9 * Math.pow(0.5, (midi - 40) / 12); // (s) low strings ring longer
+    const T60 = 2.5 + 6 * Math.pow(0.5, (midi - 40) / 12); // (s) low strings ring longer: 8.5 s at E2, 4 at E3, ~3 up high
     const rho = Math.pow(10, -3 / (T60 * f));
     // The pluck: one period of softened noise, minus a delayed copy (plucked a
-    // fifth of the way along the string, which hollows out some overtones)
+    // quarter of the way along the string, which hollows out some overtones)
     const P = Math.max(2, Math.ceil(sr / f)), ex = new Float32Array(P);
-    for (let n = 0, lp = 0; n < P; n++) { lp += 0.55 * ((Math.random() * 2 - 1) - lp); ex[n] = lp; }
-    const q = Math.max(1, Math.round(P * 0.2));
+    for (let n = 0, lp = 0; n < P; n++) { lp += 0.22 * ((Math.random() * 2 - 1) - lp); ex[n] = lp; }
+    const q = Math.max(1, Math.round(P * 0.25));
     for (let n = P - 1; n >= q; n--) ex[n] -= ex[n - q];
     const at = (i) => (i >= 0 ? y[i] : 0);
     let peak = 0, zPrev = 0;
@@ -613,17 +660,27 @@ const Sound = (() => {
     }
   }
 
-  function playChord(notes, hold, scale = 1) {
+  // Fade the chords that are sounding (time constant tc, in s)
+  function fadeChords(tc) {
+    const now = ctx.currentTime;
+    for (const c of chordVoices) {
+      if (c.end <= now) continue;
+      c.g.gain.cancelScheduledValues(now);
+      c.g.gain.setValueAtTime(c.g.gain.value, now);
+      c.g.gain.setTargetAtTime(0, now, tc);
+    }
+  }
+  function playChord(notes, hold, scale = 1, rise = 5, fall = 8) {
     const t = ctx.currentTime + 0.05;
     const level = 0.45 / notes.length * scale;
     chordVoices = chordVoices.filter((v) => v.end > ctx.currentTime);
     notes.forEach((m, i) => {
       const g = ctx.createGain();
-      chordVoices.push({ g, end: t + hold + 8 });
+      chordVoices.push({ g, end: t + hold + fall });
       g.gain.setValueAtTime(0, t);
-      g.gain.linearRampToValueAtTime(level, t + 5);
+      g.gain.linearRampToValueAtTime(level, t + rise);
       g.gain.setValueAtTime(level, t + hold);
-      g.gain.linearRampToValueAtTime(0, t + hold + 8);
+      g.gain.linearRampToValueAtTime(0, t + hold + fall);
       const p = panner((i / (notes.length - 1)) * 1.2 - 0.6);
       g.connect(p).connect(padBus);
       for (const [type, det, amp] of [['sine', 0, 1], ['triangle', 7, 0.5], ['triangle', -7, 0.5]]) {
@@ -632,7 +689,7 @@ const Sound = (() => {
         o.detune.value = det + (Math.random() - 0.5) * 4;
         const a = ctx.createGain(); a.gain.value = amp;
         o.connect(a).connect(g);
-        o.start(t); o.stop(t + hold + 8.5);
+        o.start(t); o.stop(t + hold + fall + 0.5);
       }
     });
   }
@@ -649,22 +706,37 @@ const Sound = (() => {
   // new chord's notes over a pad that was still mostly the old chord: in taro
   // patch, a touch just after G -> C played C against G's B.
   const HEAR_AFTER = 2.5;
-  function hearChord(i, delay) {
+  function hearChord(chord, delay) {
     clearTimeout(heardTimer);
-    const go = () => { heard = i; if (KEY.tones === 'chord') useChordTones(CHORDS[i]); };
+    const go = () => { heard = chord; if (KEY.tones === 'chord') useChordTones(chord); };
     if (delay) heardTimer = setTimeout(go, delay * 1000); else go();
   }
 
   function chordLoop() {
     if (ctx.state !== 'running') { chordTimer = setTimeout(chordLoop, 1000); return; }
-    const hold = 14 + Math.random() * 6;
+    // A vamp (?vamp) before coming round to G: its chords, each for a few
+    // seconds, then G
+    const v = KEY.vamp;
+    // (not straight after a D7: after a skip from D7, the vamp would go D7 A7 D7)
+    if (v && !vampQ.length && chordIdx === 0 && sinceKey > 0 && !quickNext && String(lastNotes) !== String(v.chords[v.chords.length - 1]) && Math.random() < v.chance) vampQ = v.chords.slice();
+    const inVamp = vampQ.length > 0, quick = inVamp || quickNext;
+    const notes = inVamp ? vampQ.shift() : CHORDS[chordIdx];
+    const hold = inVamp ? v.hold * (0.9 + Math.random() * 0.2) : 14 + Math.random() * 6;
+    // Quick changes (in and out of a vamp): the chord that's playing fades
+    // within a couple of seconds and the new one rises in 1.5 s, so its notes
+    // are heard after about a second.
+    if (quick) fadeChords(0.8);
     // (At once if no chord is sounding: the first, after a palette change, or a
     // tanpura key. And at once with the guitar, which strums the new chord
     // straight away and picks its notes.)
-    hearChord(chordIdx, KEY.voice !== 'guitar' && chordVoices.some((v) => v.end > ctx.currentTime + 1) ? HEAR_AFTER : 0);
-    if (KEY.voice === 'guitar') { playChord(CHORDS[chordIdx], hold, 0.5); slackKey(CHORDS[chordIdx], hold); }
-    else if (KEY.drone !== 'tanpura') playChord(CHORDS[chordIdx], hold); // (a tanpura is the drone instead)
-    chordIdx = (chordIdx + 1 + (Math.random() < 0.3 ? 1 : 0)) % CHORDS.length;
+    const sounding = KEY.voice !== 'guitar' && chordVoices.some((c) => c.end > ctx.currentTime + 1);
+    hearChord(notes, sounding ? (quick ? 1 : HEAR_AFTER) : 0);
+    const rise = quick ? 1.5 : 5, fall = inVamp ? 3 : 8;
+    if (KEY.voice === 'guitar') { playChord(notes, hold, 0.5, rise, fall); slackKey(notes, hold); }
+    else if (KEY.drone !== 'tanpura') playChord(notes, hold, 1, rise, fall); // (a tanpura is the drone instead)
+    sinceKey++; lastNotes = notes;
+    quickNext = inVamp; // (G comes in as quickly after a vamp)
+    if (!inVamp) chordIdx = (chordIdx + 1 + (Math.random() < 0.3 ? 1 : 0)) % CHORDS.length;
     chordTimer = setTimeout(chordLoop, hold * 1000);
   }
 
@@ -676,13 +748,7 @@ const Sound = (() => {
     useKey(name);
     chordIdx = 0;
     if (!started || !ctx) return; // (chords start from the new key on the first touch)
-    const now = ctx.currentTime;
-    for (const v of chordVoices) {
-      if (v.end <= now) continue;
-      v.g.gain.cancelScheduledValues(now);
-      v.g.gain.setValueAtTime(v.g.gain.value, now);
-      v.g.gain.setTargetAtTime(0, now, 1.5);
-    }
+    fadeChords(1.5);
     chordVoices = [];
     clearTimeout(chordTimer);
     chordLoop();
@@ -715,7 +781,7 @@ const Sound = (() => {
     // they come back within a few seconds of the next touch.
     const chance = 1 / (1 + (IDLE_RARITY - 1) * idleAmount(CHIMES_FROM, CHIMES_TO));
     if (!muted && ctx.state === 'running' && Math.random() < chance) {
-      const chord = CHORDS[heard] || CHORDS[0]; // (the chord you hear; "the one before chordIdx" was the skipped one after a skip)
+      const chord = heard || CHORDS[0]; // (the chord you hear; "the one before chordIdx" was the skipped one after a skip)
       const m = chord[1 + Math.floor(Math.random() * (chord.length - 1))] + 12 * (1 + Math.floor(Math.random() * 2));
       const quiet = 1 - (1 - IDLE_CHIME) * idleAmount(LEAVES_FROM, LEAVES_TO);
       chime(m, (0.06 + Math.random() * 0.08) * quiet, Math.random() * 1.4 - 0.7, 0.25, 5);
