@@ -58,6 +58,23 @@
   const STAR_LIFE = 1.8;     // seconds a shooting star lasts
   const STAR_DRAG = 1.6;     // per second: how quickly it slows
   const MAX_STARS = 6;
+  // Malkauns (a palette's `skirt`): a flicked star, nearly stopped, twirls
+  // into a dancer's skirt (a Kathak twirl), seen from the side: a bell of
+  // soft fabric in a few colors from its head, opening the way it was
+  // heading, flaring out to a wide, ruffled hem, swaying, then fading. (Seen from above, a twirling
+  // skirt is a disc of spokes: it looked like a dandelion.)
+  const SKIRT_AT = 0.3;       // twirls when down to this share of its starting speed (or fading)
+  const SKIRT_LIFE = 1.6;     // seconds the skirt lasts
+  const SKIRT_FLARE = 0.6;    // seconds to flare out
+  const SKIRT_PLEATS = 12;    // folds round the skirt
+  const SKIRT_LENGTH = 0.24;  // waist to hem, fully flared (screen heights)
+  const SKIRT_ANGLE = 0.72;   // the fabric's angle from the bell's axis, fully flared (radians; 0.9 flared a bit much)
+  const SKIRT_TILT = 0.3;     // the hem's ellipse: depth / width (how far we see under it)
+  const SKIRT_SPIN = 0.35;    // turns per second (1.3 twisted: the owner wanted it to swoosh)
+  const SKIRT_SWAY = 0.7;     // sways per second
+  const SKIRT_SCALLOPS = 6;   // waves round the hem
+  const SKIRT_WASH = 0.12;    // the fabric: paint per frame
+  const SKIRT_HEM = 0.3;      // the hem's edge: paint per frame
 
   // ---- shaders -------------------------------------------------------------
   const NOISE = `
@@ -525,7 +542,7 @@
     // violet, magenta and crimson, to saffron and marigold. (Holi's festival
     // colors were tried: nearly the same hues as taro patch, and a daytime
     // festival's mood over a midnight raga.)
-    { key: 'malkauns', name: 'malkauns', hues: [0.64, 0.7, 0.83, 0.93, 0.99, 0.07, 0.12], sat: [0.65, 0.95], val: [0.45, 1] },
+    { key: 'malkauns', name: 'malkauns', skirt: true, hues: [0.64, 0.7, 0.83, 0.93, 0.99, 0.07, 0.12], sat: [0.65, 0.95], val: [0.45, 1] },
   ];
   let palIdx = 0;
   try {
@@ -648,6 +665,7 @@
       r0: Math.min(base * 0.6, Math.max(base * 0.3, p.r)),
       curl: (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random()), // radians per second
     });
+    if (PALETTES[palIdx].skirt) { const st = stars[stars.length - 1]; st.v0 = Math.hypot(st.vx, st.vy); st.pleats = []; for (let i = 0; i < SKIRT_PLEATS; i++) st.pleats.push({ a: i / SKIRT_PLEATS * 2 * Math.PI, hue: (i / SKIRT_PLEATS - 0.5) * 0.35 }); }
     Sound.flick(ux, uy, speed, Math.sign(vx));
   }
   canvas.addEventListener('pointerup', end);
@@ -1090,7 +1108,7 @@
   function drawStar(s, dt) {
     s.age += dt;
     const f = Math.max(0, 1 - s.age / s.life);
-    const a = s.curl * dt, c = Math.cos(a), sn = Math.sin(a), drag = Math.exp(-STAR_DRAG * dt);
+    const a = s.curl * dt, c = Math.cos(a), sn = Math.sin(a), drag = Math.exp(-(s.twirled ? 6 : STAR_DRAG) * dt); // (stops to twirl: see the skirt)
     [s.vx, s.vy] = [(s.vx * c - s.vy * sn) * drag, (s.vx * sn + s.vy * c) * drag];
     s.x += s.vx / aspect() * dt; s.y += s.vy * dt;
     // Bounce off the screen's edges (a star, not a spark), with a soft chime
@@ -1126,14 +1144,79 @@
     gl.uniform1f(u.washA, 0); gl.uniform1f(u.washB, 0);
     gl.uniform1f(u.time, time);
     gl.uniform1f(u.startCap, 0);
-    for (let i = 1; i < s.pts.length; i++) {
-      gl.uniform2f(u.a, s.pts[i - 1][0], s.pts[i - 1][1]);
-      gl.uniform2f(u.b, s.pts[i][0], s.pts[i][1]);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
+    drawPath(s.pts);
     s.pts = [[s.x, s.y]];
+    // Malkauns: nearly stopped, it twirls into a dancer's skirt (see drawSkirt)
+    if (s.pleats && !s.twirled && (Math.hypot(s.vx, s.vy) < SKIRT_AT * s.v0 || f < 0.4)) { s.twirled = true; const v = Math.hypot(s.vx, s.vy) || 1; skirts.push({ s, age: 0, dx: s.vx / v, dy: s.vy / v }); }
     s.glow = f;
     return f > 0;
+  }
+  function drawPath(pts) {
+    const u = splat.u;
+    for (let i = 1; i < pts.length; i++) {
+      gl.uniform2f(u.a, pts[i - 1][0], pts[i - 1][1]);
+      gl.uniform2f(u.b, pts[i][0], pts[i][1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+  }
+  // The skirt (malkauns): a bell of fabric from the star's head,
+  // seen from the side: a wedge from the waist to each fold's point round
+  // the hem, painted every frame. It flares out over SKIRT_FLARE, its folds
+  // turning and its hem swaying, and fades over SKIRT_LIFE. It stays where
+  // the star stopped (it brakes hard as it starts to twirl): painted while
+  // the star flew, it smeared along the path into a wing.
+  const skirts = [];
+  function drawSkirt(k, dt) {
+    const s = k.s, u = splat.u;
+    k.age += dt;
+    const t = k.age / SKIRT_LIFE;
+    if (t >= 1) return false;
+    const e = Math.min(1, k.age / SKIRT_FLARE), flare = e * e * (3 - 2 * e);
+    const env = Math.min(1, k.age / 0.15) * (1 - t) * (1 - t);
+    // The bell's axis (screen heights; y up): the way the star was heading
+    // when it began to twirl, so the skirt carries the line on (hanging
+    // down, it just dropped below it), swaying
+    const sway = 0.25 * Math.sin(2 * Math.PI * SKIRT_SWAY * k.age + s.seed) * flare;
+    const ax = k.dx * Math.cos(sway) - k.dy * Math.sin(sway), ay = k.dx * Math.sin(sway) + k.dy * Math.cos(sway), px = -ay, py = ax;
+    // Flare: the fabric's angle from the axis, and its length
+    const ang = 0.3 + (SKIRT_ANGLE - 0.3) * flare, len = SKIRT_LENGTH * (0.6 + 0.4 * flare);
+    const rho = len * Math.sin(ang), cx = s.x + ax * len * Math.cos(ang) / aspect(), cy = s.y + ay * len * Math.cos(ang);
+    const r = s.r0 * 0.2, wide = rho * Math.PI / SKIRT_PLEATS;
+    const turn = Math.sign(s.curl) * SKIRT_SPIN * 2 * Math.PI * k.age;
+    gl.uniform1f(u.rA, r); gl.uniform1f(u.rB, Math.max(r, wide)); gl.uniform1f(u.rPlain, Math.max(r, wide));
+    gl.uniform1f(u.strength, Math.min(1, dt * 60) * SKIRT_WASH * env);
+    gl.uniform1f(u.seed, s.seed);
+    gl.uniform2f(u.dirS, 0, 0);
+    gl.uniform1f(u.minW, segWeight(dt));
+    gl.uniform1f(u.washA, 0); gl.uniform1f(u.washB, 0);
+    gl.uniform1f(u.time, time);
+    gl.uniform1f(u.startCap, 0);
+    // a point round the hem: a circle seen from the side (an ellipse
+    // SKIRT_TILT as deep as it's wide), scalloped and ruffled
+    const hemAt = (th) => {
+      const wave = Math.sin(SKIRT_SCALLOPS * th + s.seed + 4 * k.age);
+      const h = rho * (1 + 0.1 * wave), along = rho * SKIRT_TILT * Math.sin(th) + 0.1 * rho * wave;
+      return [cx + (px * h * Math.cos(th) + ax * along) / aspect(), cy + py * h * Math.cos(th) + ay * along];
+    };
+    for (const q of s.pleats) {
+      const th = q.a + turn, c = paint(s.hue + q.hue, s.sat, s.val);
+      const wx = s.x + px * 0.12 * rho * Math.cos(th) / aspect(), wy = s.y + py * 0.12 * rho * Math.cos(th);
+      gl.uniform3f(u.color, c[0], c[1], c[2]);
+      drawPath([[wx, wy], hemAt(th)]);
+    }
+    // The hem: a thin, brighter ruffled edge all round, which gives the bell
+    // its shape (the fabric alone was a soft blob)
+    const n = 36, rh = s.r0 * 0.22;
+    gl.uniform1f(u.rA, rh); gl.uniform1f(u.rB, rh); gl.uniform1f(u.rPlain, rh);
+    gl.uniform1f(u.strength, Math.min(1, dt * 60) * SKIRT_HEM * env);
+    let prev = hemAt(turn);
+    for (let i = 1; i <= n; i++) {
+      const th = turn + i / n * 2 * Math.PI, pt = hemAt(th), c = paint(s.hue + (i / n - 0.5) * 0.35, s.sat, s.val);
+      gl.uniform3f(u.color, c[0], c[1], c[2]);
+      drawPath([prev, pt]);
+      prev = pt;
+    }
+    return true;
   }
 
   const ptrBuf = new Float32Array(MAXP * 4);
@@ -1181,7 +1264,7 @@
     last = now;
     time += dt;
     for (const p of pointers.values()) if (p.down) lastPaint = time;
-    if (stars.length || sparks.length) lastPaint = time;
+    if (stars.length || sparks.length || skirts.length) lastPaint = time;
     // Long idle: clear what little is left, draw this last (black) frame, stop.
     const sleepNow = !pointers.size && time - lastPaint > SLEEP_AFTER;
     if (sleepNow) clearAll();
@@ -1204,6 +1287,7 @@
     }
     for (let i = stars.length - 1; i >= 0; i--) if (!drawStar(stars[i], dt)) stars.splice(i, 1);
     for (let i = sparks.length - 1; i >= 0; i--) if (!drawStar(sparks[i], dt)) sparks.splice(i, 1);
+    for (let i = skirts.length - 1; i >= 0; i--) if (!drawSkirt(skirts[i], dt)) skirts.splice(i, 1);
     gl.disable(gl.BLEND);
     [A, B] = [B, A];
 
