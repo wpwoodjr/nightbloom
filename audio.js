@@ -69,12 +69,14 @@ const Sound = (() => {
     ] },
     // Hawaiian slack key in Taro Patch (open G: D G D G B D). The chords are
     // that tuning's shapes (open, and barred at the 5th and 7th frets), on the
-    // pad with the usual bells. voice: 'bell', or 'guitar' to play them on a
-    // plucked steel string (see below): an alternating thumb bass and picked
-    // treble strings over a quieter pad, and touch tones and chimes as guitar
-    // notes too. tones: 'chord': touch tones, painting chimes and flicks use
+    // pad. chimeVoice: 'guitar': every note (touch tones, painting chimes,
+    // flicks, bounces, ambient chimes) plucked on the steel string (see below)
+    // instead of a bell (the owner's choice, tried as "taro patch 2"; remove it
+    // for the bells). voice: 'bell', or 'guitar' to also play the chords on
+    // the string: an alternating thumb bass and picked treble strings over a
+    // quieter pad. tones: 'chord': touch tones, painting chimes and flicks use
     // the notes of the chord that's playing (the others use the key's scale).
-    taropatch: { root: 67, voice: 'bell', tones: 'chord', chords: [
+    taropatch: { root: 67, voice: 'bell', chimeVoice: 'guitar', tones: 'chord', chords: [
       [38, 43, 50, 55, 59, 62],  // G  (open strings)
       [43, 48, 55, 60, 64, 67],  // C  (barred at the 5th fret)
       [38, 43, 50, 55, 59, 64],  // G6 (open, a Wahine touch)
@@ -97,10 +99,6 @@ const Sound = (() => {
       [38, 50, 53, 55, 62, 70],  // + ga, dha
     ] },
   };
-  // Taro patch 2: taro patch with every note on the plucked steel string
-  // (chimeVoice): touch tones, painting chimes, flicks, bounces and ambient
-  // chimes. The pad stays; unlike voice: 'guitar', no slack-key accompaniment.
-  KEYS.taropatch2 = { ...KEYS.taropatch, chimeVoice: 'guitar' };
   const PENTA = [0, 2, 4, 7, 9];
   const scale = (root, steps, lo, hi) => {
     const out = [];
@@ -644,12 +642,13 @@ const Sound = (() => {
   // then would all start together on resume: dozens of voices at once, which
   // crackled on a Googlebook. So skip them, and check again shortly.
   // At a chord change the old chord's pad holds, then fades over 8 s, while
-  // the new one rises over 5 s: they're equally loud about 3 s in. Notes that
-  // follow the chord (touch tones in a key with tones: 'chord', ambient chimes)
-  // switch then, so they match the chord you hear. Switching at once put the
+  // the new one rises over 5 s: they're equally loud about 3 s in, and the
+  // ear picks out the new chord's notes a little sooner. Notes that follow
+  // the chord (touch tones in a key with tones: 'chord', ambient chimes)
+  // switch 2.5 s in (the owner's choice, from 3), to match the chord you hear. Switching at once put the
   // new chord's notes over a pad that was still mostly the old chord: in taro
   // patch, a touch just after G -> C played C against G's B.
-  const HEAR_AFTER = 3;
+  const HEAR_AFTER = 2.5;
   function hearChord(i, delay) {
     clearTimeout(heardTimer);
     const go = () => { heard = i; if (KEY.tones === 'chord') useChordTones(CHORDS[i]); };
