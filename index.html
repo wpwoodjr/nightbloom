@@ -20,8 +20,8 @@
     -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
   }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
-  /* Launch screen: title drifts into focus, then the prompt appears and breathes.
-     The whole thing fades away on the first touch. */
+  /* Launch screen: title drifts into focus, then the prompt appears and breathes,
+     and the palettes to choose from. The whole thing fades away on the first touch. */
   #hint {
     position: fixed; left: 0; right: 0; top: 50%; transform: translateY(-50%);
     text-align: center; pointer-events: none; text-transform: lowercase;
@@ -49,14 +49,32 @@
     display: block; margin-top: .9em; font-size: 12px; letter-spacing: .25em;
     color: rgba(255,255,255,.75); text-shadow: none;
   }
-  /* Which palette is in use, its name in its own colors (set by main.js) */
-  #palname {
-    margin-top: 2.2em; font-weight: 300; font-size: 13px; letter-spacing: .3em; padding-left: .3em;
-    color: rgba(255,255,255,.55); animation: fadeIn 1.6s ease 3s both;
+  /* Palette choices (filled in by main.js): each name in its own colors, last
+     time's choice ringed. A tap on one picks it, starts the sound (a tap on a
+     button counts as a gesture everywhere, iPhones included) and paints on;
+     touching the canvas instead paints with the ringed one. */
+  #choices {
+    margin-top: 1.6em; display: flex; flex-direction: column; align-items: center; gap: .45em;
+    pointer-events: auto; animation: fadeIn 1.6s ease 2.6s both;
   }
-  #palname span {
-    font-size: 15px; background: var(--names, #fff); -webkit-background-clip: text; background-clip: text; color: transparent;
+  #hint.gone #choices { pointer-events: none; }
+  #choices button {
+    font: inherit; font-weight: 300; font-size: 17px; letter-spacing: .3em; text-transform: lowercase;
+    padding: .55em 1.3em .55em 1.6em; /* (balance trailing letter-spacing) */
+    border: 1px solid transparent; border-radius: 999px; background: transparent;
+    cursor: pointer; touch-action: manipulation; transition: transform .15s, background .3s, border-color .3s;
+  }
+  #choices button span {
+    background: var(--names, #fff); -webkit-background-clip: text; background-clip: text; color: transparent;
     filter: drop-shadow(0 0 8px rgba(255,255,255,.25));
+  }
+  #choices button.last { border-color: rgba(255,255,255,.4); background: rgba(255,255,255,.07); box-shadow: 0 0 16px rgba(255,255,255,.15); }
+  #choices button:hover { background: rgba(255,255,255,.1); }
+  #choices button:active { transform: scale(.95); background: rgba(255,255,255,.16); }
+  @media (max-height: 500px) {
+    #title { margin-bottom: .7em; }
+    #choices { margin-top: .9em; gap: .15em; }
+    #choices button { padding-top: .4em; padding-bottom: .4em; }
   }
   @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
   @keyframes breathe { 0%,100% { opacity: 1 } 50% { opacity: .6 } }
@@ -115,6 +133,9 @@
     opacity: 0; transition: opacity 1.2s ease;
   }
   #toast.show { opacity: 1; transition: opacity .3s ease; }
+  /* "touch to begin": in over 2 s, slowly at first, and out the same way (the mirror image) */
+  #toast.gentle { transition: opacity 2s ease-out; }
+  #toast.show.gentle { transition: opacity 2s ease-in; }
   #mute.muted .on { display: none; }
   #mute.muted .off { display: inline; }
 </style>
@@ -123,8 +144,8 @@
 <canvas id="c"></canvas>
 <div id="hint">
   <h1 id="title">nightbloom</h1>
-  <div id="prompt">touch to paint<small>sound on</small></div>
-  <div id="palname"><span></span> palette</div>
+  <div id="prompt">choose a palette<small>sound on</small></div>
+  <div id="choices"></div>
 </div>
 <div id="toast"></div>
 <div id="buttons">

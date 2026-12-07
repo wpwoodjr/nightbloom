@@ -533,8 +533,7 @@
     if (saved === 'taropatch2') saved = 'taropatch'; // (the plucked trial, now taro patch itself)
     palIdx = Math.max(0, PALETTES.findIndex((q) => !q.hidden && q.key === saved));
   } catch (_) {}
-  const hueOf = (phase) => {
-    const hs = PALETTES[palIdx].hues;
+  const hueOf = (phase, hs = PALETTES[palIdx].hues) => {
     phase = ((phase % 1) + 1) % 1;
     if (!hs) return phase;
     // There and back across the stops (not round: from the last stop back to
@@ -554,6 +553,7 @@
 
   function firstInteraction() {
     Sound.start('pointerdown');
+    clearPlayPrompt();
     if (!hint.classList.contains('gone')) hint.classList.add('gone');
   }
 
@@ -746,32 +746,64 @@
   const palBtn = document.getElementById('palette');
   const toast = document.getElementById('toast');
   let toastTimer = 0;
-  function showToast(text) {
+  function showToast(text, ms = 1600, gentle = false) {
     toast.textContent = text;
+    toast.classList.toggle('gentle', gentle); // (fades in slowly)
     toast.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), ms);
   }
+  // After a palette is chosen on the launch screen, "touch to begin" shows as
+  // the choices fade, until the first touch (or a few seconds)
+  let playPrompt = 0;
+  const clearPlayPrompt = () => {
+    clearTimeout(playPrompt); playPrompt = 0;
+    if (toast.textContent === 'touch to begin') { clearTimeout(toastTimer); toast.classList.remove('gentle', 'show'); }
+  };
+  // A palette's colors, for its swatch and its name
+  const stopsOf = (pal) => [0, 0.2, 0.4, 0.6, 0.8].map((ph) => {
+    const [r, g, b] = hsv(hueOf(ph, pal.hues), (pal.sat[0] + pal.sat[1]) / 2, 1).map((c) => Math.round(c * 255));
+    return `rgb(${r},${g},${b})`;
+  });
   const showPalette = () => {
-    const pal = PALETTES[palIdx];
-    const stops = [0, 0.2, 0.4, 0.6, 0.8].map((ph) => {
-      const [r, g, b] = paint(ph, (pal.sat[0] + pal.sat[1]) / 2, 1).map((c) => Math.round(c * 255));
-      return `rgb(${r},${g},${b})`;
-    });
+    const pal = PALETTES[palIdx], stops = stopsOf(pal);
     palBtn.style.setProperty('--swatch', `conic-gradient(${stops.join(',')},${stops[0]})`);
-    // and on the launch screen
-    const nameEl = document.querySelector('#palname span');
-    nameEl.textContent = pal.name;
-    nameEl.parentElement.style.setProperty('--names', `linear-gradient(90deg, ${stops.slice(0, 4).join(',')})`);
     palBtn.setAttribute('aria-label', `Palette: ${pal.name} (tap for the next)`);
     Sound.setPalette(pal.key);
   };
   showPalette();
+  const savePalette = () => { try { localStorage.setItem('nightbloom-palette', PALETTES[palIdx].key); } catch (_) {} };
+
+  // Launch screen: the palettes to choose from, each name in its colors, last
+  // time's choice ringed. Tapping one picks it and starts the sound (a tap on a
+  // button is a gesture on every browser, iPhones included); touching the
+  // canvas instead paints with the ringed one.
+  const choices = document.getElementById('choices');
+  PALETTES.forEach((pal, i) => {
+    if (pal.hidden) return;
+    const b = document.createElement('button'), name = document.createElement('span');
+    name.textContent = pal.name;
+    b.style.setProperty('--names', `linear-gradient(90deg, ${stopsOf(pal).slice(0, 4).join(',')})`);
+    if (i === palIdx) { b.classList.add('last'); b.setAttribute('aria-current', 'true'); }
+    b.appendChild(name);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      palIdx = i;
+      savePalette();
+      showPalette();
+      Sound.start('palette choice');
+      wake();
+      hint.classList.add('gone');
+      clearTimeout(playPrompt);
+      playPrompt = setTimeout(() => showToast('touch to begin', 3200, true), 1000);
+    });
+    choices.appendChild(b);
+  });
   palBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     hint.classList.add('gone');
     do palIdx = (palIdx + 1) % PALETTES.length; while (PALETTES[palIdx].hidden);
-    try { localStorage.setItem('nightbloom-palette', PALETTES[palIdx].key); } catch (_) {}
+    savePalette();
     showPalette();
     Sound.start('palette button');
     showToast(PALETTES[palIdx].name);
