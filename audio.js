@@ -4,7 +4,7 @@
 'use strict';
 
 const Sound = (() => {
-  let ctx = null, master, padBus, tanBus, gtrBus, gtrTone, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
+  let ctx = null, master, padBus, tanBus, gtrBus, gtrTone, sitOut, chimeBus, reverbIn, delayIn, noiseGain, noiseFilter;
   let started = false, muted = false;
   const VOLUME = 0.55;
   // When nobody is painting, the music gives way to rustling leaves until the
@@ -16,7 +16,7 @@ const Sound = (() => {
   //    and leaves rise to LEAVES_LEVEL
   const CHIMES_FROM = 12, CHIMES_TO = 30, IDLE_RARITY = 5;
   const LEAVES_FROM = 30, LEAVES_TO = 55, IDLE_PAD = 0.1, IDLE_CHIME = 0.5;
-  const PAD_LEVEL = 0.2, LEAVES_LEVEL = 1.5;
+  const PAD_LEVEL = 0.2, LEAVES_LEVEL = 1.06; // (leaves: 1.5 until the owner asked for 3 dB less)
   const LEAVES_FADE_OUT = 4; // time constant (s): mostly gone ~9 s after a touch, silent by ~16
   let lastActive = 0, idleWas = 0, leaves = null, noiseBuf = null;
   // 0 while painting or recently, easing to 1 between `from` and `to` seconds idle.
@@ -98,10 +98,12 @@ const Sound = (() => {
     // tuned for it), each "chord" adding one or two of the raga's notes.
     // drone: 'tanpura' (plucked, see below; it replaces the pad, and the
     // chords then only pick the ambient chimes' notes) or 'pad' (these chords
-    // on the pad). tarab: sympathetic strings tuned to the raga, as on a sarod
-    // (see below); off for now, to try them again add
+    // on the pad). chimeVoice: 'sitar': every note on a sitar (see below; remove
+    // it for the bells). tarab: sympathetic strings tuned to the raga, as on a
+    // sarod (see below; the sitar has its own); off for now, to try them with
+    // the bells add
     //   tarab: [62, 65, 67, 70, 72, 74, 77, 79, 82, 84, 86],
-    malkauns: { root: 62, scale: [0, 3, 5, 8, 10], drone: 'tanpura', chords: [
+    malkauns: { root: 62, scale: [0, 3, 5, 8, 10], drone: 'tanpura', chimeVoice: 'sitar', chords: [
       [38, 50, 55, 62, 67, 74],  // Sa Ma drone
       [38, 50, 55, 62, 65, 67],  // + ga
       [38, 50, 55, 58, 62, 67],  // + dha
@@ -135,6 +137,7 @@ const Sound = (() => {
     clearTimeout(heardTimer); heard = null; vampQ = []; sinceKey = 0; quickNext = false; lastNotes = null;
     if (k.tones === 'chord') useChordTones(k.chords[0]);
     else useScale(k.root, k.scale || PENTA);
+    if (k.chimeVoice === 'sitar') sitarWarm();
   }
   // The tones follow the chord: its notes (pitch classes) in every octave
   function useChordTones(chord) {
@@ -233,6 +236,12 @@ const Sound = (() => {
     const gtrLP = ctx.createBiquadFilter(); gtrLP.type = 'lowpass'; gtrLP.frequency.value = 4000; gtrLP.Q.value = 0.5;
     gtrBus.connect(gtrLP).connect(master);
     const gtrSend = ctx.createGain(); gtrSend.gain.value = 0.4; gtrLP.connect(gtrSend).connect(reverbIn);
+    // Sitar (malkauns): its notes carry their own tone, so straight out at the
+    // chimes' level, with the guitar's lighter reverb and echo
+    sitOut = ctx.createGain(); sitOut.gain.value = chimeBus.gain.value;
+    sitOut.connect(master);
+    const sitVerb = ctx.createGain(); sitVerb.gain.value = GUITAR_VERB; sitOut.connect(sitVerb).connect(reverbIn);
+    const sitEcho = ctx.createGain(); sitEcho.gain.value = GUITAR_ECHO; sitOut.connect(sitEcho).connect(delayIn);
 
     // Brush "breath": band-passed noise whose level follows painting speed.
     const nbuf = noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -495,6 +504,82 @@ const Sound = (() => {
     }
   }
 
+  // ---- sitar (malkauns) ---------------------------------------------------------
+  // Each pitch is computed once (sitar.js: the string, its jawari, gourd and
+  // vowel, and the sympathetic strings), in a worker as soon as the key is
+  // chosen, so they're ready by the first touch; a note needed sooner is
+  // computed on the spot. Each is two buffers: the string, stopped by the next
+  // note (one melody string), and the sympathetic strings, which ring on.
+  const SITAR_CHIME = 1.3;   // relative to the bells: ~2 dB louder than the guitar (the owner's choice, by ear: 1.5 with the earlier sound; this sound with its "aw" and click measures ~1.2 dB louder, by perceived loudness, K-weighted, and on a phone-speaker stand-in)
+  const SITAR_SUB = 0.4;     // the touch tone's sine an octave below, under the sitar (the bells' is 0.6: 3.5 dB softer; blunts the pluck by ~0.4 dB)
+  const SITAR_OVERLAP = 0.2; // (s) a note fades out over this once the next one is plucked (cut at once it sounded clipped and hurried)
+  // Meend: some notes start on the raga's next note above (released down to
+  // the note, the recording's most common move: high Sa to dha) or below
+  // (pulled up to it), held SITAR_BEND_AT, then glide in SITAR_GLIDE, eased.
+  // Faster glides sounded zippy; the recording's fastest moves are fret
+  // changes, but steps sounded busier than the owner liked.
+  const SITAR_BEND = 0.25, SITAR_BEND_DOWN = 0.6, SITAR_BEND_AT = 0.08, SITAR_GLIDE = 0.275;
+  // High bends are shallower: full depth up to SITAR_BEND_FULL (G4), falling to
+  // half at SITAR_BEND_HALF (C6) and above (slides of 2-3 semitones up high
+  // sounded whiny to the owner)
+  const SITAR_BEND_FULL = 67, SITAR_BEND_HALF = 84;
+  const sitarNotes = new Map(); // midi -> { s, T } (Float32Arrays), then also its AudioBuffers
+  let sitarWorker = null, sitarLast = null;
+  function sitarWarm() {
+    // The notes this key plays: touch tones, painting chimes and flicks, and
+    // the ambient chimes (chord notes an octave or two up)
+    const want = new Set([...TOUCH_SCALE, ...MELODY_SCALE]);
+    for (const c of CHORDS) for (const m of c.slice(1)) { want.add(m + 12); want.add(m + 24); }
+    if (!sitarWorker) {
+      try {
+        sitarWorker = new Worker('sitar.js');
+        sitarWorker.onmessage = (e) => { if (!sitarNotes.has(e.data.midi)) sitarNotes.set(e.data.midi, { s: e.data.s, T: e.data.T }); };
+      } catch (e) { return; } // (then each note is computed when it's first played)
+    }
+    for (const m of want) if (!sitarNotes.has(m)) sitarWorker.postMessage(m);
+  }
+  function sitarBuffers(midi) {
+    let n = sitarNotes.get(midi);
+    if (!n) { const [s, T] = self.sitarNote(midi); n = { s, T }; sitarNotes.set(midi, n); }
+    if (!n.bs) {
+      const mk = (d) => { const b = ctx.createBuffer(1, d.length, self.SITAR_RATE); b.getChannelData(0).set(d); return b; };
+      n.bs = mk(n.s); n.bt = mk(n.T); n.s = n.T = null;
+    }
+    return n;
+  }
+  function pluckSitar(midi, vel, pan, t, bendable) {
+    const n = sitarBuffers(midi), out = panner(pan);
+    out.connect(sitOut);
+    const src = ctx.createBufferSource(); src.buffer = n.bs;
+    const g = ctx.createGain(); g.gain.value = vel;
+    src.connect(g).connect(out);
+    const tar = ctx.createBufferSource(); tar.buffer = n.bt;
+    const tg = ctx.createGain(); tg.gain.value = vel;
+    tar.connect(tg).connect(out);
+    const cents = (Math.random() - 0.5) * 6;
+    src.detune.value = cents;
+    if (bendable && Math.random() < SITAR_BEND) {
+      // the raga's next note above or below, within a major third
+      const steps = KEY.scale || PENTA, down = Math.random() < SITAR_BEND_DOWN;
+      let k = 1;
+      while (k <= 4 && !steps.includes((((midi + (down ? k : -k) - KEY.root) % 12) + 12) % 12)) k++;
+      if (k <= 4) {
+        const high = Math.min(1, Math.max(0, (midi - SITAR_BEND_FULL) / (SITAR_BEND_HALF - SITAR_BEND_FULL)));
+        const from = (down ? k : -k) * 100 * (1 - 0.5 * high), curve = new Float32Array(16);
+        for (let i = 0; i < 16; i++) { const u = i / 15; curve[i] = cents + from * (1 - u * u * (3 - 2 * u)); }
+        src.detune.setValueAtTime(cents + from, t);
+        src.detune.setValueCurveAtTime(curve, t + SITAR_BEND_AT, SITAR_GLIDE);
+      }
+    }
+    src.start(t); tar.start(t);
+    // one melody string: the note before stops as this one is plucked
+    if (sitarLast && sitarLast.t <= t) {
+      sitarLast.g.gain.setValueAtTime(sitarLast.vel, t);
+      sitarLast.g.gain.linearRampToValueAtTime(0, t + SITAR_OVERLAP);
+    }
+    sitarLast = { g, t, vel };
+  }
+
   // ---- tanpura ---------------------------------------------------------------
   // The drone for malkauns, in place of the pad: four strings plucked in turn,
   // over and over (Ma, Sa, Sa, low Sa: tuned to Ma, since Malkauns has no Pa).
@@ -515,7 +600,7 @@ const Sound = (() => {
   //    wobbles shared by all the strings), as the recording's treble does
   //    (~20% that slowly, little faster flicker)
   //  - a soft 0.25 s stroke and a long ring
-  const TANPURA_LEVEL = 3.5; // (relative to the pad: the band-pass leaves little; measured to sit ~4 dB under the pad's level)
+  const TANPURA_LEVEL = 5; // (relative to the pad: ~6 dB under the other palettes' pads, measured by perceived loudness, K-weighted, and on a phone-speaker stand-in. It was 3.5, ~9 dB under them; at their level, 10, the owner found it too loud, and it masked the sitar's pluck)
   const TANPURA_STRINGS = [43, 50, 50, 38]; // (G2 D3 D3 D2: a man's tanpura, Sa near D3 with the low string below; an octave up lacked the recording's bass)
   const TANPURA_STEP = 0.92; // (s) between plucks: a round of four in ~3.7 s
   const TANPURA_RING = 13;   // (s) how long each string sounds
@@ -753,10 +838,12 @@ const Sound = (() => {
     setTarab();
   }
 
-  // FM bell. brightness 0..1 controls how glassy the attack is.
-  function chime(midi, vel, pan, brightness = 0.5, length = 4, delay = 0) {
+  // FM bell. brightness 0..1 controls how glassy the attack is. (Or the key's
+  // string: the guitar, or the sitar, which bends some notes if `bendable`.)
+  function chime(midi, vel, pan, brightness = 0.5, length = 4, delay = 0, bendable = true) {
     if (!started) return;
     if (KEY.voice === 'guitar' || KEY.chimeVoice === 'guitar') { pluckString(midi, vel * GUITAR_CHIME, pan, ctx.currentTime + 0.01 + delay, gtrTone); return; }
+    if (KEY.chimeVoice === 'sitar') { pluckSitar(midi, vel * SITAR_CHIME, pan, ctx.currentTime + 0.01 + delay, bendable); return; }
     const t = ctx.currentTime + 0.01 + delay, f = mtof(midi);
     const car = ctx.createOscillator(); car.frequency.value = f;
     const mod = ctx.createOscillator(); mod.frequency.value = f * 3.5;
@@ -800,22 +887,30 @@ const Sound = (() => {
     const pan = x * 1.6 - 0.8;
     const vel = 0.1 + 0.06 * (1 - lum); // low notes a touch louder so they're heard
     chime(midi, vel, pan, 0.15 + 0.45 * sat, 3 + 2 * (1 - lum));
-    // Warm sine "bloom" an octave below underneath the bell.
+    // Warm sine "bloom" an octave below underneath the bell. Softer under the
+    // sitar (SITAR_SUB): at the bells' level it blunted the pluck by ~1.2 dB,
+    // and the owner missed the pluck; left out, the sitar lacked the bells' depth.
+    // (Swelling in after the pluck kept it sharper still, but the owner chose
+    // this.)
     const t = ctx.currentTime + 0.01;
-    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = mtof(midi - 12);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vel * 0.6, t + 0.08);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.5);
-    o.connect(g).connect(panner(pan)).connect(chimeBus);
-    o.start(t); o.stop(t + 2.6);
+    {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = mtof(midi - 12);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vel * (KEY.chimeVoice === 'sitar' ? SITAR_SUB : 0.6), t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.5);
+      o.connect(g).connect(panner(pan)).connect(chimeBus);
+      o.start(t); o.stop(t + 2.6);
+    }
     // Below A3, add the 2nd to 4th harmonics, more the lower the note. Phone
     // speakers can't play these notes themselves (blue and purple strokes, low
     // in luminance, so always the lowest octave, were silent on a Pixel), but
     // they play the harmonics, and the ear fills in the missing fundamental,
     // so the note still sounds low. (Starting the range an octave higher
     // instead was as loud, but the owner preferred these.)
-    const low = KEY.voice !== 'guitar' && KEY.chimeVoice !== 'guitar' ? Math.min(1, Math.max(0, (57 - midi) / 12)) : 0;
+    // (Not for a string, which has its own: the sitar's low notes lose only
+    // ~2 dB more than its middle ones through a phone-speaker stand-in.)
+    const low = KEY.voice !== 'guitar' && !KEY.chimeVoice ? Math.min(1, Math.max(0, (57 - midi) / 12)) : 0;
     if (low > 0) {
       const p = panner(pan), f = mtof(midi);
       [[2, 0.55, 2.2], [3, 0.4, 1.6], [4, 0.25, 1.1]].forEach(([k, lvl, len]) => {
@@ -840,7 +935,7 @@ const Sound = (() => {
     const i0 = Math.max(0, Math.min(MELODY_SCALE.length - n, Math.floor(y * MELODY_SCALE.length)));
     for (let k = 0; k < n; k++) {
       const pan = Math.max(-0.9, Math.min(0.9, x * 1.6 - 0.8 + dir * k * 0.12));
-      chime(MELODY_SCALE[i0 + k], 0.075 * (1 - k * 0.13), pan, 0.55, 3, k * 0.085);
+      chime(MELODY_SCALE[i0 + k], 0.075 * (1 - k * 0.13), pan, 0.55, 3, k * 0.085, false);
     }
   }
 
@@ -850,7 +945,7 @@ const Sound = (() => {
     if (!started || muted || ctx.state !== 'running' || ctx.currentTime - lastBounce < 0.12) return;
     lastBounce = ctx.currentTime;
     const i = Math.min(MELODY_SCALE.length - 1, Math.floor(y * MELODY_SCALE.length) + 3);
-    chime(MELODY_SCALE[Math.max(0, i)], 0.06, Math.max(-0.9, Math.min(0.9, x * 1.6 - 0.8)), 0.7, 2.5);
+    chime(MELODY_SCALE[Math.max(0, i)], 0.06, Math.max(-0.9, Math.min(0.9, x * 1.6 - 0.8)), 0.7, 2.5, 0, false);
   }
 
   // Called every frame with the pointer list.

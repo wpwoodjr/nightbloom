@@ -64,8 +64,10 @@
   // heading, flaring out to a wide, ruffled hem, swaying, then fading. (Seen from above, a twirling
   // skirt is a disc of spokes: it looked like a dandelion.)
   const SKIRT_AT = 0.3;       // twirls when down to this share of its starting speed (or fading)
-  const SKIRT_LIFE = 1.6;     // seconds the skirt lasts
-  const SKIRT_FLARE = 0.6;    // seconds to flare out
+  const SKIRT_LIFE = 2;       // seconds the skirt lasts (1.6 with a 0.6 s flare)
+  const SKIRT_FLARE = 1;      // seconds to open from a bud to fully flared (0.6, from part open, was abrupt)
+  const SKIRT_IN = 0.4;       // seconds to fade in (0.15 popped)
+  const SKIRT_BRAKE = 3;      // the star's drag once it twirls (6 stopped it short)
   const SKIRT_PLEATS = 12;    // folds round the skirt
   const SKIRT_LENGTH = 0.24;  // waist to hem, fully flared (screen heights)
   const SKIRT_ANGLE = 0.72;   // the fabric's angle from the bell's axis, fully flared (radians; 0.9 flared a bit much)
@@ -769,10 +771,11 @@
     toast.classList.toggle('gentle', gentle); // (fades in slowly)
     toast.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.remove('show'), ms);
+    if (isFinite(ms)) toastTimer = setTimeout(() => toast.classList.remove('show'), ms); // (Infinity: until cleared)
   }
   // After a palette is chosen on the launch screen, "touch to begin" shows as
-  // the choices fade, until the first touch (or a few seconds)
+  // the choices fade, and stays until the first touch (it used to fade after
+  // a few seconds)
   let playPrompt = 0;
   const clearPlayPrompt = () => {
     clearTimeout(playPrompt); playPrompt = 0;
@@ -813,7 +816,7 @@
       wake();
       hint.classList.add('gone');
       clearTimeout(playPrompt);
-      playPrompt = setTimeout(() => showToast('touch to begin', 3200, true), 1000);
+      playPrompt = setTimeout(() => showToast('touch to begin', Infinity, true), 1000);
     });
     choices.appendChild(b);
   });
@@ -1108,7 +1111,7 @@
   function drawStar(s, dt) {
     s.age += dt;
     const f = Math.max(0, 1 - s.age / s.life);
-    const a = s.curl * dt, c = Math.cos(a), sn = Math.sin(a), drag = Math.exp(-(s.twirled ? 6 : STAR_DRAG) * dt); // (stops to twirl: see the skirt)
+    const a = s.curl * dt, c = Math.cos(a), sn = Math.sin(a), drag = Math.exp(-(s.twirled ? SKIRT_BRAKE : STAR_DRAG) * dt); // (slows to twirl: see the skirt)
     [s.vx, s.vy] = [(s.vx * c - s.vy * sn) * drag, (s.vx * sn + s.vy * c) * drag];
     s.x += s.vx / aspect() * dt; s.y += s.vy * dt;
     // Bounce off the screen's edges (a star, not a spark), with a soft chime
@@ -1172,14 +1175,15 @@
     const t = k.age / SKIRT_LIFE;
     if (t >= 1) return false;
     const e = Math.min(1, k.age / SKIRT_FLARE), flare = e * e * (3 - 2 * e);
-    const env = Math.min(1, k.age / 0.15) * (1 - t) * (1 - t);
+    const a = Math.min(1, k.age / SKIRT_IN), env = a * a * (3 - 2 * a) * (1 - t) * (1 - t);
     // The bell's axis (screen heights; y up): the way the star was heading
     // when it began to twirl, so the skirt carries the line on (hanging
     // down, it just dropped below it), swaying
     const sway = 0.25 * Math.sin(2 * Math.PI * SKIRT_SWAY * k.age + s.seed) * flare;
     const ax = k.dx * Math.cos(sway) - k.dy * Math.sin(sway), ay = k.dx * Math.sin(sway) + k.dy * Math.cos(sway), px = -ay, py = ax;
-    // Flare: the fabric's angle from the axis, and its length
-    const ang = 0.3 + (SKIRT_ANGLE - 0.3) * flare, len = SKIRT_LENGTH * (0.6 + 0.4 * flare);
+    // Flare: the fabric's angle from the axis, and its length, opening from a
+    // closed bud (it used to start part open, at 60% of its length: abrupt)
+    const ang = 0.12 + (SKIRT_ANGLE - 0.12) * flare, len = SKIRT_LENGTH * (0.15 + 0.85 * flare);
     const rho = len * Math.sin(ang), cx = s.x + ax * len * Math.cos(ang) / aspect(), cy = s.y + ay * len * Math.cos(ang);
     const r = s.r0 * 0.2, wide = rho * Math.PI / SKIRT_PLEATS;
     const turn = Math.sign(s.curl) * SKIRT_SPIN * 2 * Math.PI * k.age;

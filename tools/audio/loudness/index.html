@@ -1,0 +1,60 @@
+<!DOCTYPE html><script src="sitar.js"></script><script src="string.js"></script><script>
+const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12), SR = 48000;
+// the app's room (audio.js build()): reverb and echo
+function room(ctx, out) {
+  const sr = ctx.sampleRate, imp = ctx.createBuffer(2, 6 * sr, sr); for (let ch = 0; ch < 2; ch++) { const d = imp.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3); }
+  const reverb = ctx.createConvolver(); reverb.buffer = imp; const rvTone = ctx.createBiquadFilter(); rvTone.type = 'lowpass'; rvTone.frequency.value = 4000; const rvOut = ctx.createGain(); rvOut.gain.value = 0.8;
+  const reverbIn = ctx.createGain(); reverbIn.connect(reverb).connect(rvTone).connect(rvOut).connect(out);
+  const delayIn = ctx.createGain(), delay = ctx.createDelay(2); delay.delayTime.value = 0.62; const fb = ctx.createGain(); fb.gain.value = 0.38; const dTone = ctx.createBiquadFilter(); dTone.type = 'lowpass'; dTone.frequency.value = 2200;
+  delayIn.connect(delay).connect(dTone).connect(fb).connect(delay); dTone.connect(reverbIn); const dOut = ctx.createGain(); dOut.gain.value = 0.25; dTone.connect(dOut).connect(out);
+  return { reverbIn, delayIn };
+}
+// an output at the chimes' level with sends (verb, echo), dry or wet
+function out(ctx, wet, verb, echo) { const o = ctx.createGain(); o.gain.value = 0.5; o.connect(ctx.destination); if (wet) { const r = room(ctx, ctx.destination); const v = ctx.createGain(); v.gain.value = verb; o.connect(v).connect(r.reverbIn); const e = ctx.createGain(); e.gain.value = echo; o.connect(e).connect(r.delayIn); } return o; }
+const NOTES = [50, 53, 55, 58, 60, 62, 65, 67, 70, 72, 74, 77, 67, 62, 58, 55], STEP = 1.2, VEL = 0.13;
+async function render(secs, fill) { const ctx = new OfflineAudioContext(1, secs * SR, SR); await fill(ctx); return ctx.startRendering(); }
+function level(buf, from = 0) { const d = buf.getChannelData(0); let s = 0, h = 0, k = 0, x1 = 0, y1 = 0; const a = 1 / (1 + 2 * Math.PI * 300 / SR);
+  // K-weighting (ITU BS.1770 at 48 kHz): a high shelf (+4 dB above ~1.5 kHz) and a high-pass at ~38 Hz
+  const st = [[1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585], [1, -2, 1, -1.99004745483398, 0.99007225036621]].map((c) => ({ c, x1: 0, x2: 0, y1: 0, y2: 0 }));
+  for (let i = 0; i < d.length; i++) { const y = a * (y1 + d[i] - x1); x1 = d[i]; y1 = y; let v = d[i];
+    for (const f of st) { const [b0, b1, b2, a1, a2] = f.c, o = b0 * v + b1 * f.x1 + b2 * f.x2 - a1 * f.y1 - a2 * f.y2; f.x2 = f.x1; f.x1 = v; f.y2 = f.y1; f.y1 = o; v = o; }
+    if (i >= from * SR) { s += d[i] * d[i]; h += y * y; k += v * v; } }
+  const n = d.length - from * SR; return [10 * Math.log10(s / n), 10 * Math.log10(h / n), -0.691 + 10 * Math.log10(k / n)]; }
+window.run = async () => {
+  const res = {};
+  for (const wet of [false, true]) {
+    const secs = NOTES.length * STEP + 3;
+    res['guitar' + (wet ? ' wet' : '')] = level(await render(secs, (ctx) => { const s = createString(ctx), o = out(ctx, wet, 0.5, 0.33), b = s.body(o); NOTES.forEach((m, i) => s.pluck(m, VEL * 1.6, 0, 0.05 + i * STEP, b)); }));
+    res['sitar' + (wet ? ' wet' : '')] = level(await render(secs, (ctx) => { const o = out(ctx, wet, 0.5, 0.33); let last = null;
+      NOTES.forEach((m, i) => { const t = 0.05 + i * STEP, [s, T] = sitarNote(m), mk = (d) => { const b = ctx.createBuffer(1, d.length, SITAR_RATE); b.getChannelData(0).set(d); return b; };
+        const a = ctx.createBufferSource(); a.buffer = mk(s); const g = ctx.createGain(); g.gain.value = VEL; a.connect(g).connect(o); const c = ctx.createBufferSource(); c.buffer = mk(T); const tg = ctx.createGain(); tg.gain.value = VEL; c.connect(tg).connect(o);
+        a.start(t); c.start(t); if (last) { last.gain.setValueAtTime(VEL, t); last.gain.linearRampToValueAtTime(0, t + 0.2); } last = g; }); }));
+    // pad (spectrum's D and G chords, held) vs tanpura, after both are full (from 8 s)
+    for (const [name, chord] of [['pad D', [38, 50, 57, 64, 66, 69]], ['pad G', [31, 43, 50, 57, 59, 66]]])
+      res[name + (wet ? ' wet' : '')] = level(await render(20, (ctx) => { const bus = ctx.createGain(); bus.gain.value = 0.2; const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 650; lp.Q.value = 0.8;
+        bus.connect(lp).connect(ctx.destination); if (wet) { const r = room(ctx, ctx.destination); const sd = ctx.createGain(); sd.gain.value = 0.7; lp.connect(sd).connect(r.reverbIn); }
+        const level = 0.45 / chord.length; chord.forEach((m) => { const g = ctx.createGain(); g.gain.setValueAtTime(0, 0); g.gain.linearRampToValueAtTime(level, 5); g.connect(bus);
+          for (const [type, det, amp] of [['sine', 0, 1], ['triangle', 7, 0.5], ['triangle', -7, 0.5]]) { const o = ctx.createOscillator(); o.type = type; o.frequency.value = mtof(m); o.detune.value = det; const a = ctx.createGain(); a.gain.value = amp; o.connect(a).connect(g); o.start(0); } }); }), 8);
+    res['tanpura' + (wet ? ' wet' : '')] = level(await render(20, (ctx) => tanpura(ctx, wet)), 8);
+  }
+  return res;
+};
+// the app's tanpura at its current level (PAD_LEVEL 0.2 x TANPURA_LEVEL 3.5), no sitar halving
+function tanpura(ctx, wet) {
+  const panner = (v) => { const p = ctx.createStereoPanner(); p.pan.value = v; return p; };
+  const tanBus = ctx.createGain(); tanBus.gain.value = 0.2 * 3.5; const tanLP = ctx.createBiquadFilter(); tanLP.type = 'lowpass'; tanLP.frequency.value = 2800; tanLP.Q.value = 0.5; tanBus.connect(tanLP).connect(ctx.destination);
+  if (wet) { const r = room(ctx, ctx.destination); const ts = ctx.createGain(); ts.gain.value = 0.35; tanLP.connect(ts).connect(r.reverbIn); }
+  const noiseBuf = ctx.createBuffer(1, SR * 2, SR), nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const n = 64, re = new Float32Array(n), im = new Float32Array(n); for (let k = 1; k < n; k++) im[k] = Math.pow(k, -0.7) * (k % 2 ? 1 : 0.85); const wave = ctx.createPeriodicWave(re, im);
+  const sh = ctx.createGain(); for (const [hz, depth] of [[0.13, 0.3], [0.37, 0.25], [0.9, 0.15]]) { const o = ctx.createOscillator(); o.frequency.value = hz; const d = ctx.createGain(); d.gain.value = depth; o.connect(d).connect(sh); o.start(); }
+  function pluck(m, t, vel, pan) { const f = mtof(m), len = 13, sum = ctx.createGain(); sum.gain.value = 0.5;
+    for (const c of [-3, 3]) { const o = ctx.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = f; o.detune.value = c; o.connect(sum); o.start(t); o.stop(t + len + 0.6); }
+    const buzz = ctx.createBiquadFilter(); buzz.type = 'bandpass'; buzz.Q.value = 2; const b0 = 1700 + Math.random() * 700; buzz.frequency.setValueAtTime(b0, t); buzz.frequency.linearRampToValueAtTime(b0 * 0.85, t + len * 0.5); buzz.frequency.linearRampToValueAtTime(b0, t + len);
+    const bg = ctx.createGain(); bg.gain.value = 1; const s2 = ctx.createGain(); s2.gain.value = 1; sh.connect(s2).connect(bg.gain);
+    const body = ctx.createBiquadFilter(); body.type = 'lowpass'; body.frequency.value = f * 4; body.Q.value = 0.5;
+    const nz = ctx.createBufferSource(); nz.buffer = noiseBuf; nz.loop = true; const mod = ctx.createGain(); mod.gain.value = 0; sum.connect(mod.gain); const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 500; const nzG = ctx.createGain(); nzG.gain.value = 0.27; nz.connect(mod).connect(hp).connect(nzG); nz.start(t); nz.stop(t + len + 0.6);
+    const env = ctx.createGain(); env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(vel, t + 0.25); env.gain.setTargetAtTime(0, t + 0.25, 4.5); env.gain.setTargetAtTime(0, t + len, 0.15);
+    sum.connect(buzz).connect(bg).connect(env); sum.connect(body).connect(env); nzG.connect(env); env.connect(panner(pan)).connect(tanBus); }
+  let t = 0; while (t < 20) [43, 50, 50, 38].forEach((m, i) => { pluck(m, t, i === 3 ? 0.11 : 0.08, [-0.25, 0.1, 0.2, -0.1][i]); t += 0.92; });
+}
+</script>

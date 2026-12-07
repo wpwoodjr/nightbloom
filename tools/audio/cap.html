@@ -1,0 +1,16 @@
+<!DOCTYPE html><audio id="a" src="/a.webm" preload="auto"></audio><script>
+// Plays [from, from+secs) of the file at `rate` (pitch not preserved) and returns mono 48 kHz Float32 as base64.
+window.capture = (from, secs, rate) => new Promise((done) => {
+  const a = document.getElementById('a'), ctx = new AudioContext({ sampleRate: 48000 });
+  const src = ctx.createMediaElementSource(a), sp = ctx.createScriptProcessor(4096, 2, 1), chunks = []; let n = 0, on = false;
+  const want = Math.round(secs / rate * 48000);
+  sp.onaudioprocess = (e) => { if (!on || n >= want) return; const L = e.inputBuffer.getChannelData(0), R = e.inputBuffer.getChannelData(1), c = new Float32Array(L.length); for (let i = 0; i < c.length; i++) c[i] = (L[i] + R[i]) / 2; chunks.push(c); n += c.length;
+    if (n >= want) { a.pause(); const o = new Float32Array(want); let k = 0; for (const c of chunks) { o.set(c.subarray(0, Math.min(c.length, want - k)), k); k += c.length; if (k >= want) break; }
+      const u = new Uint8Array(o.buffer); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); done(btoa(s)); } };
+  src.connect(sp); sp.connect(ctx.destination);
+  a.preservesPitch = false;
+  a.addEventListener('seeked', () => { a.playbackRate = rate; a.play(); on = true; }, { once: true });
+  a.addEventListener('loadedmetadata', () => { a.currentTime = from; }, { once: true });
+  if (a.readyState >= 1) a.currentTime = from;
+});
+</script>

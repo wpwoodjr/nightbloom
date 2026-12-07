@@ -4,7 +4,7 @@
 
 // Bump CACHE_VERSION when APP_SHELL changes (files added, renamed or removed).
 // Changed files don't need it: they're fetched from the network first.
-const CACHE_VERSION = 'nightbloom-v2';
+const CACHE_VERSION = 'nightbloom-v3';
 // How long a request waits for the network before using the cached copy. The
 // download carries on, so the next launch gets it.
 const NETWORK_TIMEOUT = 2500;
@@ -17,7 +17,7 @@ const FALLBACK_PAGE = './index.html';
 
 // Everything the app needs to start offline, relative to this file
 const APP_SHELL = [
-  './', './index.html', './main.js', './audio.js', './manifest.webmanifest',
+  './', './index.html', './main.js', './audio.js', './sitar.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
 ];
 
