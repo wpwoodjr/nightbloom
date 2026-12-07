@@ -26,11 +26,6 @@ const Sound = (() => {
   };
 
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
-  // ?vamp (trial): taro patch's D becomes D7, and it sometimes comes back to
-  // G through the Hawaiian vamp A7 -> D7 -> G, as Ledward Kaapana's slack key
-  // does (measured from a concert recording: long stretches of G and D7, with
-  // A7 -> D7 -> G turnarounds of a few seconds a chord).
-  const VAMP = /[?&]vamp\b/.test(location.search);
 
   // One key per night palette (main.js PALETTES): a five-note scale for the
   // melody and touch tones (`root`: its tonic as a MIDI note; `scale`: its
@@ -85,13 +80,15 @@ const Sound = (() => {
       [38, 43, 50, 55, 59, 62],  // G  (open strings)
       [43, 48, 55, 60, 64, 67],  // C  (barred at the 5th fret)
       [38, 43, 50, 55, 59, 64],  // G6 (open, a Wahine touch)
-      VAMP ? [45, 50, 57, 60, 66, 69]  // D7 (?vamp)
-        : [45, 50, 57, 62, 66, 69],  // D  (barred at the 7th fret)
+      [45, 50, 57, 60, 66, 69],  // D7 (was D, barred at the 7th fret: [45, 50, 57, 62, 66, 69])
       [40, 47, 52, 55, 59, 64],  // Em
-    ], vamp: VAMP && {
-      // Before coming round to G (chords[0]), sometimes A7 -> D7: after Em, a
-      // walk down the circle of fifths (E A D G). Each held a few seconds,
-      // with quicker fades than the pad's usual.
+    ], vamp: {
+      // The Hawaiian vamp, as Ledward Kaapana's slack key has it (from a
+      // concert recording: long stretches of G and D7, with A7 -> D7 -> G
+      // turnarounds of a few seconds a chord). Before coming round to G
+      // (chords[0]), sometimes A7 -> D7: after Em, a walk down the circle of
+      // fifths (E A D G). Each held a few seconds, with quicker fades than the
+      // pad's usual. (Remove `vamp` for none.)
       chance: 0.6, hold: 4, chords: [
         [45, 52, 57, 61, 67, 69],  // A7
         [45, 50, 57, 60, 66, 69],  // D7
@@ -714,7 +711,7 @@ const Sound = (() => {
 
   function chordLoop() {
     if (ctx.state !== 'running') { chordTimer = setTimeout(chordLoop, 1000); return; }
-    // A vamp (?vamp) before coming round to G: its chords, each for a few
+    // A vamp (a key's `vamp`: taro patch) before coming round to G: its chords, each for a few
     // seconds, then G
     const v = KEY.vamp;
     // (not straight after a D7: after a skip from D7, the vamp would go D7 A7 D7)
