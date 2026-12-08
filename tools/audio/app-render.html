@@ -3,7 +3,7 @@
 // (detune glides), one melody string (SITAR_OVERLAP), its level (SITAR_CHIME, the sitar's own output and sends), over
 // the tanpura at its level, in the app's reverb and echo. Copies of audio.js values: update them if those change.
 const SR = 48000, mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
-const APP = { SITAR_CHIME: 1.3, SITAR_OVERLAP: 0.2, BEND_AT: 0.08, GLIDE: 0.275, VERB: 0.5, ECHO: 0.33, TAN: 0.2 * 5, ROOT: 62, SCALE: [0, 3, 5, 8, 10] };
+const APP = { SITAR_CHIME: 1.3, SITAR_OVERLAP: 0.2, BEND_AT: 0.08, GLIDE: 0.275, VERB: 0.5, ECHO: 0.33, TAN: 0.2 * 3.54, ROOT: 62, SCALE: [0, 3, 5, 8, 10] };
 function room(ctx, out) {
   const sr = ctx.sampleRate, imp = ctx.createBuffer(2, 6 * sr, sr); for (let ch = 0; ch < 2; ch++) { const d = imp.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3); }
   const reverb = ctx.createConvolver(); reverb.buffer = imp; const rvTone = ctx.createBiquadFilter(); rvTone.type = 'lowpass'; rvTone.frequency.value = 4000; const rvOut = ctx.createGain(); rvOut.gain.value = 0.8;

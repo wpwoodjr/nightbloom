@@ -601,7 +601,7 @@ const Sound = (() => {
   //    wobbles shared by all the strings), as the recording's treble does
   //    (~20% that slowly, little faster flicker)
   //  - a soft 0.25 s stroke and a long ring
-  const TANPURA_LEVEL = 5; // (relative to the pad: ~6 dB under the other palettes' pads, measured by perceived loudness, K-weighted, and on a phone-speaker stand-in. It was 3.5, ~9 dB under them; at their level, 10, the owner found it too loud, and it masked the sitar's pluck)
+  const TANPURA_LEVEL = 3.54; // (relative to the pad. By ear the drone is louder than its measure: at 5 it measured ~6 dB under the other palettes' pads (K-weighted, and on a phone-speaker stand-in) yet sounded louder than them to the owner, who asked for 3 dB less. Its buzz sits at 1.7-2.4 kHz, where the ear is keenest and a phone speaker plays, while the pads are low-passed at 650 Hz; and a pluck every second draws the ear more than a slow swell. At 10 it masked the sitar's pluck.)
   const TANPURA_STRINGS = [43, 50, 50, 38]; // (G2 D3 D3 D2: a man's tanpura, Sa near D3 with the low string below; an octave up lacked the recording's bass)
   const TANPURA_STEP = 0.92; // (s) between plucks: a round of four in ~3.7 s
   const TANPURA_RING = 13;   // (s) how long each string sounds
