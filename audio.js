@@ -519,10 +519,11 @@ const Sound = (() => {
   // Faster glides sounded zippy; the recording's fastest moves are fret
   // changes, but steps sounded busier than the owner liked.
   const SITAR_BEND = 0.25, SITAR_BEND_DOWN = 0.6, SITAR_BEND_AT = 0.08, SITAR_GLIDE = 0.275;
-  // High bends are shallower: full depth up to SITAR_BEND_FULL (G4), falling to
-  // half at SITAR_BEND_HALF (C6) and above (slides of 2-3 semitones up high
-  // sounded whiny to the owner)
-  const SITAR_BEND_FULL = 67, SITAR_BEND_HALF = 84;
+  // High notes don't bend, from SITAR_BEND_TOP (D5) up: slides of 2-3
+  // semitones up high sounded whiny to the owner, and at half that depth still
+  // squirrelly. Below it, bends get shallower from SITAR_BEND_FULL (G4), on
+  // the way to half at SITAR_BEND_HALF (C6) (about 0.8 just under D5).
+  const SITAR_BEND_TOP = 74, SITAR_BEND_FULL = 67, SITAR_BEND_HALF = 84;
   const sitarNotes = new Map(); // midi -> { s, T } (Float32Arrays), then also its AudioBuffers
   let sitarWorker = null, sitarLast = null;
   function sitarWarm() {
@@ -558,7 +559,7 @@ const Sound = (() => {
     tar.connect(tg).connect(out);
     const cents = (Math.random() - 0.5) * 6;
     src.detune.value = cents;
-    if (bendable && Math.random() < SITAR_BEND) {
+    if (bendable && midi < SITAR_BEND_TOP && Math.random() < SITAR_BEND) {
       // the raga's next note above or below, within a major third
       const steps = KEY.scale || PENTA, down = Math.random() < SITAR_BEND_DOWN;
       let k = 1;

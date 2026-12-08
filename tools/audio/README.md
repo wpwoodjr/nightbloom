@@ -59,7 +59,10 @@ YouTube's own pages and downloads can't seek in Chromium without a server that s
 - `app-render.mjs MELODY.json SECS OUT.f32 [SEED]`: touch tones played the way the app plays them in malkauns
   (`sitar.js` itself, its meend, one melody string, `SITAR_CHIME`, over the tanpura at `TANPURA_LEVEL`, in the
   app's room), stereo. MELODY.json: `[{ t, midi, vel, pan, bend }]`, `bend` in semitones the note starts away
-  from itself (+ above), or 0. `app-render.html` copies those values from audio.js: update them if they change.
+  from itself (+ above), or 0. Env `OPTS`: `{"sub": {level, at, rise, end}}` adds the touch tone's sine an octave below;
+  `SITAR`: a variant copy of sitar.js. `app-render.html` copies those values from audio.js: update them if they change.
+- `touch-melody.mjs [SEED] [SECS] > MELODY.json`: touch tones for `app-render.mjs`, cycling through the whole
+  touch range, picked and bent as the app does (copies of audio.js values). Seed 7 bends about a quarter of the notes.
 - `join.mjs OUT.wav REC.wav T0 SECS PART...`: the recording's excerpt, then each part (`name.f32:st` for
   stereo), at the same RMS. REC `-` for no recording (each part is then SECS long). For example:
   `node join.mjs data/work/test.wav data/captures/sanyal-3m30-9m30.wav 48 20 data/work/mix-tan.f32:st data/work/sitar.f32`
